@@ -1910,12 +1910,12 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               <div className="flex items-center justify-between">
                 <label className="text-xs text-zinc-300 font-medium">Gemini API Key（AIzaSy 格式）</label>
                 <a
-                  href="https://console.cloud.google.com/apis/credentials"
+                  href="https://aistudio.google.com/app/apikey"
                   target="_blank"
                   rel="noreferrer"
                   className="text-[11px] text-amber-300 underline"
                 >
-                  管理 Google Cloud 金鑰 ↗
+                  前往 Google AI Studio 申請 ↗
                 </a>
               </div>
               <input
@@ -2574,6 +2574,8 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
+
 
 
 
