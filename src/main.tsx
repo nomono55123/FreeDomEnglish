@@ -23,7 +23,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
             .replace(/網絡/g, '網路');
 
         // 路線 1：若有設定 Google Apps Script 專屬翻譯網址，整批秒翻（100% 原生 Google 翻譯品質）
-        const gasUrl = (localStorage.getItem('hydrogen_gas_url') || '').trim();
+        const gasUrl = (localStorage.getItem('hydrogen_gas_url') || 'https://script.google.com/macros/s/AKfycbzuJllEhhk-Td5Mnpgr_hV5RFy6ftEkJD2ytB8gl5JpS3nyZr3I4qmjywqZrkcrwywD/exec').trim();
         if (gasUrl) {
           try {
             const res = await _origFetch(gasUrl, {
@@ -93,6 +93,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+
 
 
 
