@@ -229,7 +229,8 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
       return jsonRes({ ok: false, error: err?.message || 'Translate failed' }, 500);
     }
   }
-// 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
+
+  // 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
   const targetUrl = url.searchParams.get('url');
   if (!targetUrl) {
     return jsonRes({ ok: false, error: 'Missing url' }, 400);
@@ -300,4 +301,5 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
   }
 };
+
 
