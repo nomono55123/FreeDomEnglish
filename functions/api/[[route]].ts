@@ -154,7 +154,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     }
   }
 
-    // 3. 整篇繁中快速翻譯 (/api/translate) — 支援多路線備援與分批節流
+    // 3. 整篇繁中快速翻譯 (/api/translate) — Edge 官方驗證通道 + Google 行動版 + MyMemory 三重備援
   if (pathname.startsWith('/api/translate') && request.method === 'POST') {
     try {
       const { sentences } = (await request.json()) as { sentences?: string[] };
@@ -177,29 +177,82 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
           .replace(/硬件/g, '硬體')
           .replace(/網絡/g, '網路');
 
-      const translateOne = async (sentence: string): Promise<string> => {
-        const clean = (sentence || '').trim();
-        if (!clean) return '';
+      // 取得 Microsoft Edge 免費翻譯 Token（不受機房 IP 限制）
+      let edgeToken = '';
+      try {
+        const authRes = await fetch('https://edge.microsoft.com/translate/auth', {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0',
+          },
+        });
+        if (authRes.ok) {
+          edgeToken = (await authRes.text()).trim();
+        }
+      } catch {
+        // 若無法取得則自動走後續備援
+      }
 
-        // 路線 A：Google Translate gtx 介面
+      // 路線 1：優先使用 Edge 批次翻譯（整批送出，速度快且不限機房 IP）
+      if (edgeToken) {
         try {
-          const gtUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(clean)}`;
-          const gtRes = await fetch(gtUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
-              Accept: '*/*',
-            },
-          });
-          if (gtRes.ok) {
-            const gtData = (await gtRes.json()) as any;
-            const rawZh = (gtData?.[0] || []).map((seg: any) => seg?.[0] || '').join('').trim();
-            if (rawZh) return normalizeTw(rawZh);
+          const edgePayload = sentences.map((s) => ({ Text: (s || '').trim() }));
+          const edgeRes = await fetch(
+            'https://api-edge.cognitive.microsofttranslator.com/translate?from=en&to=zh-Hant&api-version=3.0&includeSentenceLength=true',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${edgeToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(edgePayload),
+            }
+          );
+          if (edgeRes.ok) {
+            const edgeData = (await edgeRes.json()) as any[];
+            if (Array.isArray(edgeData) && edgeData.length === sentences.length) {
+              const translations = edgeData.map((item) =>
+                normalizeTw((item?.translations?.[0]?.text || '').trim())
+              );
+              if (translations.some((t) => t.length > 0)) {
+                return jsonRes({ ok: true, translations });
+              }
+            }
           }
         } catch {
           // 切換備援路線
         }
+      }
 
-        // 路線 B：MyMemory 公開翻譯備援（避免 Cloudflare IP 單點被擋）
+      // 路線 2 & 3：逐句備援（Google Translate m 端點 + MyMemory）
+      const translateFallback = async (sentence: string): Promise<string> => {
+        const clean = (sentence || '').trim();
+        if (!clean) return '';
+
+        try {
+          const gtUrl = `https://translate.google.com/m?sl=en&tl=zh-TW&q=${encodeURIComponent(clean)}`;
+          const gtRes = await fetch(gtUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+            },
+          });
+          if (gtRes.ok) {
+            const html = await gtRes.text();
+            const m = html.match(/class="result-container"[^>]*>([\s\S]*?)<\/div>/i);
+            if (m && m[1]) {
+              const decoded = m[1]
+                .replace(/&amp;/g, '&')
+                .replace(/&quot;/g, '"')
+                .replace(/&#39;/g, "'")
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .trim();
+              if (decoded) return normalizeTw(decoded);
+            }
+          }
+        } catch {
+          // 忽略
+        }
+
         try {
           const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=en|zh-TW`;
           const mmRes = await fetch(mmUrl);
@@ -215,12 +268,10 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
         return '';
       };
 
-      // 每批 5 句依序執行，避免瞬間併發觸發 Cloudflare 節點風控
       const results: string[] = [];
-      const batchSize = 5;
-      for (let i = 0; i < sentences.length; i += batchSize) {
-        const batch = sentences.slice(i, i + batchSize);
-        const batchRes = await Promise.all(batch.map((s) => translateOne(s)));
+      for (let i = 0; i < sentences.length; i += 5) {
+        const batch = sentences.slice(i, i + 5);
+        const batchRes = await Promise.all(batch.map((s) => translateFallback(s)));
         results.push(...batchRes);
       }
 
@@ -230,7 +281,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     }
   }
 
-  // 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
+// 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
   const targetUrl = url.searchParams.get('url');
   if (!targetUrl) {
     return jsonRes({ ok: false, error: 'Missing url' }, 400);
@@ -301,5 +352,6 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
   }
 };
+
 
 
