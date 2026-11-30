@@ -485,7 +485,7 @@ export default function App() {
         userNotes,
         geminiKey,
       });
-    }, 300);
+    }, 5000);
     return () => clearTimeout(timer);
   }, [articles, vocabList, capturedIds, userNotes, geminiKey, authSession?.username]);
 
@@ -2574,6 +2574,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
 
 
 

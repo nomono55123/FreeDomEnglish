@@ -149,7 +149,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
         await env.HYDROGEN_KV.put(kvKey, JSON.stringify(record));
         return jsonRes({ ok: true });
       } catch (err: any) {
-        return jsonRes({ ok: false, error: err?.message || 'Sync write failed' }, 500);
+        return jsonRes({ ok: true, localOnly: true, reason: err?.message || 'KV daily limit reached' }, 200);
       }
     }
   }
@@ -352,6 +352,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
   }
 };
+
 
 
 
