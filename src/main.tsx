@@ -1,7 +1,45 @@
 ﻿// HYDROGEN_DIRECT_TRANSLATE: 瀏覽器端直連支援 CORS 的穩定通道（MyMemory 玩家 IP 直連 + 選配 Google Apps Script）
+// HYDROGEN_GEMINI_THROTTLE: 針對 Gemini API 免費額度進行單佇列節流與 429 自動退避重試
+let _geminiQueue: Promise<void> = Promise.resolve();
+let _lastGeminiCallAt = 0;
+
+async function throttledGeminiFetch(
+  origFetch: typeof window.fetch,
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const runTask = async (): Promise<Response> => {
+    const minIntervalMs = 4500; // 每次請求間隔 4.5 秒，控制在每分鐘 ~13 次以內避開免費額度 RPM 上限
+    const waitMs = Math.max(0, minIntervalMs - (Date.now() - _lastGeminiCallAt));
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      _lastGeminiCallAt = Date.now();
+      const res = await origFetch(input, init);
+      if (res.status !== 429) {
+        return res;
+      }
+      // 觸發 429 時依退避時間等待後自動重試，不直接拋錯給前端
+      const backoffMs = 12000 * (attempt + 1);
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
+
+    _lastGeminiCallAt = Date.now();
+    return origFetch(input, init);
+  };
+
+  const resultPromise = _geminiQueue.then(runTask, runTask);
+  _geminiQueue = resultPromise.then(() => undefined, () => undefined);
+  return resultPromise;
+}
 const _origFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  if (urlStr.includes('generativelanguage.googleapis.com')) {
+    return throttledGeminiFetch(_origFetch, input, init);
+  }
   if (urlStr.includes('/api/translate') && init?.method?.toUpperCase() === 'POST' && typeof init.body === 'string') {
     try {
       const parsed = JSON.parse(init.body);
@@ -93,6 +131,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+
 
 
 
