@@ -1,4 +1,4 @@
-﻿// HYDROGEN_DIRECT_TRANSLATE: 使用瀏覽器端網路直連支援 CORS 的翻譯節點（繞過機房 IP 與瀏覽器跨域限制）
+﻿// HYDROGEN_DIRECT_TRANSLATE: 瀏覽器端直連支援 CORS 的穩定通道（MyMemory 玩家 IP 直連 + 選配 Google Apps Script）
 const _origFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -22,31 +22,33 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
             .replace(/硬件/g, '硬體')
             .replace(/網絡/g, '網路');
 
-        const lingvaHosts = [
-          'https://lingva.ml',
-          'https://lingva.lunar.icu',
-          'https://translate.plausibility.cloud',
-        ];
+        // 路線 1：若有設定 Google Apps Script 專屬翻譯網址，整批秒翻（100% 原生 Google 翻譯品質）
+        const gasUrl = (localStorage.getItem('hydrogen_gas_url') || '').trim();
+        if (gasUrl) {
+          try {
+            const res = await _origFetch(gasUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ sentences }),
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (Array.isArray(data?.translations) && data.translations.some((t: string) => t)) {
+                return new Response(
+                  JSON.stringify({ ok: true, translations: data.translations.map((t: string) => normalizeTw(t || '')) }),
+                  { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+              }
+            }
+          } catch {
+            // 退回 MyMemory
+          }
+        }
 
+        // 路線 2：MyMemory 瀏覽器端直連（原生支援 CORS，走使用者家用/手機 IP 不受機房風控限制）
         const translateOne = async (s: string): Promise<string> => {
           const clean = (s || '').trim();
           if (!clean) return '';
-
-          // 路線 1：Lingva 多節點（支援 CORS，底層為 Google 翻譯引擎）
-          for (const host of lingvaHosts) {
-            try {
-              const res = await _origFetch(`${host}/api/v1/en/zh_HANT/${encodeURIComponent(clean)}`);
-              if (res.ok) {
-                const data = await res.json();
-                const tr = (data?.translation || '').trim();
-                if (tr) return normalizeTw(tr);
-              }
-            } catch {
-              // 切換下一個 Lingva 節點
-            }
-          }
-
-          // 路線 2：MyMemory 瀏覽器端直連（原生支援 CORS，走使用者家用/手機 IP 不受機房限制）
           try {
             const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=en|zh-TW`;
             const res = await _origFetch(mmUrl);
@@ -58,13 +60,12 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
           } catch {
             // 忽略
           }
-
           return '';
         };
 
         const results: string[] = [];
-        for (let i = 0; i < sentences.length; i += 5) {
-          const batch = sentences.slice(i, i + 5);
+        for (let i = 0; i < sentences.length; i += 6) {
+          const batch = sentences.slice(i, i + 6);
           const out = await Promise.all(batch.map((s) => translateOne(s)));
           results.push(...out);
         }
@@ -77,7 +78,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
         }
       }
     } catch {
-      // 忽略並退回後端
+      // 退回後端
     }
   }
   return _origFetch(input, init);
@@ -92,5 +93,6 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+
 
 
