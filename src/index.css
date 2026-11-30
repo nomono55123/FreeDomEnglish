@@ -23,3 +23,33 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(251, 191, 36, 0.4);
 }
+
+/* HYDROGEN_MOBILE_HEADER_POLISH: 修正手機版頂部工具列按鈕裁切與擁擠問題 */
+@media (max-width: 768px) {
+  header,
+  header > div {
+    flex-wrap: wrap !important;
+    max-width: 100vw !important;
+    overflow-x: visible !important;
+    gap: 8px !important;
+  }
+
+  /* 修正右上角黃色「+ 貼上文章」按鈕被裁切的問題 */
+  header button {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    font-size: 12px !important;
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+
+  /* 讓播放控制列（中英對照 / 先英後中 / 語速 / 收藏 / 重新翻譯）可橫向滑動且隱藏捲軸 */
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
+  .overflow-x-auto::-webkit-scrollbar {
+    display: none;
+  }
+}
