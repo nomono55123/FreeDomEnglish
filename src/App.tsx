@@ -402,8 +402,14 @@ export default function App() {
         }));
 
         setArticles((localArts) => {
+          const localById = new Map<string, Article>(localArts.map((a) => [a.id, a]));
           const mergedMap = new Map<string, Article>();
-          for (const a of normalizedServerArts) mergedMap.set(a.id, a);
+          for (const srvArt of normalizedServerArts) {
+            const locArt = localById.get(srvArt.id);
+            const locDone = locArt?.sentences?.some((s) => s.zh && !s.zh.startsWith('⏳'));
+            const srvPending = srvArt.sentences?.some((s: any) => (s.zh || '').startsWith('⏳'));
+            mergedMap.set(srvArt.id, locDone || srvPending ? (locArt || srvArt) : srvArt);
+          }
           for (const a of localArts) {
             if (!mergedMap.has(a.id)) mergedMap.set(a.id, a);
           }
@@ -2574,6 +2580,9 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
+
+
 
 
 
