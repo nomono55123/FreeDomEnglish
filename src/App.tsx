@@ -942,97 +942,106 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     const cleanKey = geminiKey.trim();
     if (!cleanKey) return;
 
-    try {
-      const listRes = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
-        {},
-        6000
-      );
-      if (!listRes.ok) return;
-      const listData = await listRes.json();
-      const flashModels = (listData.models || [])
-        .map((m: any) => m.name?.replace(/^models\//, ''))
-        .filter((n: string) => /flash/i.test(n) && !/embedding|imagen|veo|tts|audio/i.test(n))
-        .sort((a: string, b: string) => b.localeCompare(a));
-      if (flashModels.length === 0) return;
+    const flashModels = [
+      'gemini-3.5-flash-lite',
+      'gemini-3.6-flash',
+      'gemini-3-flash',
+      'gemini-4-hydrogen',
+    ];
 
-      const contextPreview = sentences.slice(0, 6).map((s) => s.en).join(' ');
-      const batchSize = 15;
+    const CHUNK_SIZE = 15;
+    let polishedCount = 0;
 
-      for (let i = 0; i < sentences.length; i += batchSize) {
-        const batch = sentences.slice(i, i + batchSize);
-        const pairsText = batch
-          .map((s, idx) => `[${i + idx + 1}] EN: ${s.en}\n機翻初稿: ${initialTranslations[i + idx] || ''}`)
-          .join('\n');
+    for (let start = 0; start < sentences.length; start += CHUNK_SIZE) {
+      const end = Math.min(start + CHUNK_SIZE, sentences.length);
+      const isFirstChunk = start === 0;
 
-        const prompt = `你是一位台灣資深外電編譯。請參照整篇文章語境（前文脈絡：${contextPreview.slice(0, 350)}），將下列「機翻初稿」潤飾為符合上下文語義、去翻譯腔、自然流暢的台灣繁體中文（意譯優先！請用台灣科普雜誌或《報導者》般自然流暢的白話中文重寫，嚴禁生硬字面直譯）。
-${i === 0 ? '請在第一行先輸出：TITLE: 精準傳神的台灣繁中標題\n第二行輸出：SUMMARY: 一句話白話文點破文章核心\n第三行輸出：KEYWORDS: 關鍵英文詞1, 關鍵英文詞2, 關鍵英文詞3\n接著' : ''}嚴格按編號 [1] 到 [${i + batch.length}] 逐行輸出潤飾後的中文，不要多餘解釋：
-${pairsText}`;
+      const chunkPairs = sentences
+        .slice(start, end)
+        .map((s, offset) => `[${start + offset + 1}] EN: ${s.en}\n機翻初稿: ${initialTranslations[start + offset] || ''}`)
+        .join('\n');
 
-        for (const model of flashModels) {
-          try {
-            const aiRes = await fetchWithTimeout(
-              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-              },
-              14000
-            );
-            if (!aiRes.ok) continue;
+      const headerSpec = isFirstChunk
+        ? `請在第一行先輸出：TITLE: 精準傳神的台灣繁中標題\n第二行輸出：SUMMARY: 一句話白話文點破文章核心\n第三行輸出：KEYWORDS: 關鍵英文詞1, 關鍵英文詞2, 關鍵英文詞3\n接著`
+        : '';
 
-            const aiData = await aiRes.json();
-            const outText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-            if (!outText.trim()) continue;
+      const prompt = `你是一位台灣資深外電編譯。請將下列「機翻初稿」潤飾為自然流暢、去翻譯腔的台灣繁體中文（意譯優先，符合科普雜誌或《報導者》風格，嚴禁生硬直譯）。
+${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出潤飾後的中文，不要多餘解釋：
+${chunkPairs}`;
 
-            const lines = outText.split('\n');
-            let polishedTitle = '';
-            let polishedSummary = '';
-            let polishedKeywords: string[] | null = null;
-            const polishedMap = new Map<number, string>();
+      let chunkSuccess = false;
+      for (const model of flashModels) {
+        try {
+          const aiRes = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+            },
+            20000
+          );
+          if (!aiRes.ok) continue;
 
-            for (const line of lines) {
-              const t = line.trim();
-              if (t.startsWith('TITLE:')) polishedTitle = t.replace(/^TITLE:\s*/i, '').trim();
-              else if (t.startsWith('SUMMARY:')) polishedSummary = t.replace(/^SUMMARY:\s*/i, '').trim();
-              else if (t.startsWith('KEYWORDS:')) {
-                polishedKeywords = t
-                  .replace(/^KEYWORDS:\s*/i, '')
-                  .split(/[,，]/)
-                  .map((k: string) => k.trim())
-                  .filter(Boolean);
-              } else {
-                const m = t.match(/^\[(\d+)\]\s*(.+)$/);
-                if (m) polishedMap.set(parseInt(m[1], 10) - 1, cleanZhPrefix(m[2]));
-              }
+          const aiData = await aiRes.json();
+          const outText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          if (!outText.trim()) continue;
+
+          let polishedTitle = '';
+          let polishedSummary = '';
+          let polishedKeywords: string[] | null = null;
+          const chunkMap = new Map<number, string>();
+
+          for (const line of outText.split('\n')) {
+            const t = line.trim().replace(/^\*+|\*+$/g, '');
+            if (isFirstChunk && /^TITLE\s*[:：]/i.test(t)) {
+              polishedTitle = t.replace(/^TITLE\s*[:：]\s*/i, '').trim();
+            } else if (isFirstChunk && /^SUMMARY\s*[:：]/i.test(t)) {
+              polishedSummary = t.replace(/^SUMMARY\s*[:：]\s*/i, '').trim();
+            } else if (isFirstChunk && /^KEYWORDS\s*[:：]/i.test(t)) {
+              polishedKeywords = t
+                .replace(/^KEYWORDS\s*[:：]\s*/i, '')
+                .split(/[,，]/)
+                .map((k: string) => k.trim())
+                .filter(Boolean);
+            } else {
+              const m = t.match(/^(?:\[?(\d+)\]?[\s.:：)-]+)\s*(.+)$/);
+              if (m) chunkMap.set(parseInt(m[1], 10) - 1, cleanZhPrefix(m[2]));
             }
-
-            if (polishedMap.size > 0) {
-              setArticles((prev) =>
-                prev.map((a) => {
-                  if (a.id !== articleId) return a;
-                  return {
-                    ...a,
-                    title: polishedTitle || a.title,
-                    summary: polishedSummary || a.summary,
-                    keywords: polishedKeywords && polishedKeywords.length > 0 ? polishedKeywords : a.keywords,
-                    sentences: a.sentences.map((s, idx) =>
-                      polishedMap.has(idx) ? { ...s, zh: polishedMap.get(idx)! } : s
-                    ),
-                  };
-                })
-              );
-              break;
-            }
-          } catch {
-            // 換下一個模型靜默嘗試
           }
+
+          if (chunkMap.size > 0) {
+            polishedCount += chunkMap.size;
+            setArticles((prev) =>
+              prev.map((a) => {
+                if (a.id !== articleId) return a;
+                return {
+                  ...a,
+                  title: polishedTitle || a.title,
+                  summary: polishedSummary || a.summary,
+                  keywords: polishedKeywords && polishedKeywords.length > 0 ? polishedKeywords : a.keywords,
+                  sentences: a.sentences.map((s, idx) =>
+                    chunkMap.has(idx) ? { ...s, zh: chunkMap.get(idx)! } : s
+                  ),
+                };
+              })
+            );
+            chunkSuccess = true;
+            break;
+          }
+        } catch {
+          // 單一模型逾時或錯誤則切換下一個備援模型
         }
       }
-      showToast('✨ 上下文語義潤飾完成！');
-    } catch {
-      // 忽略錯誤
+
+      if (!chunkSuccess) break;
+      if (end < sentences.length) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+
+    if (polishedCount > 0) {
+      showToast(`✨ 背景語義潤飾完成（共 ${polishedCount} 句）！`);
     }
   };
 
@@ -2580,6 +2589,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
 
 
 
