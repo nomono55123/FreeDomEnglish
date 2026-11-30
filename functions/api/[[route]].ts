@@ -154,7 +154,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     }
   }
 
-  // 3. 整篇繁中快速翻譯 (/api/translate)
+    // 3. 整篇繁中快速翻譯 (/api/translate) — 支援多路線備援與分批節流
   if (pathname.startsWith('/api/translate') && request.method === 'POST') {
     try {
       const { sentences } = (await request.json()) as { sentences?: string[] };
@@ -162,38 +162,74 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
         return jsonRes({ ok: false, error: 'Empty sentences' }, 400);
       }
 
-      const results = await Promise.all(
-        sentences.map(async (sentence: string) => {
-          try {
-            const gtUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(sentence)}`;
-            const gtRes = await fetch(gtUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      const normalizeTw = (txt: string) =>
+        txt
+          .replace(/厄爾尼諾現象|厄爾尼諾/g, '聖嬰現象')
+          .replace(/拉尼娜現象|拉尼娜/g, '反聖嬰現象')
+          .replace(/特朗普/g, '川普')
+          .replace(/奧巴馬/g, '歐巴馬')
+          .replace(/普京/g, '普丁')
+          .replace(/澤連斯基/g, '澤倫斯基')
+          .replace(/人工智能/g, 'AI 人工智慧')
+          .replace(/信息/g, '資訊')
+          .replace(/視頻/g, '影片')
+          .replace(/軟件/g, '軟體')
+          .replace(/硬件/g, '硬體')
+          .replace(/網絡/g, '網路');
+
+      const translateOne = async (sentence: string): Promise<string> => {
+        const clean = (sentence || '').trim();
+        if (!clean) return '';
+
+        // 路線 A：Google Translate gtx 介面
+        try {
+          const gtUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(clean)}`;
+          const gtRes = await fetch(gtUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
+              Accept: '*/*',
+            },
+          });
+          if (gtRes.ok) {
             const gtData = (await gtRes.json()) as any;
             const rawZh = (gtData?.[0] || []).map((seg: any) => seg?.[0] || '').join('').trim();
-            return rawZh
-              .replace(/厄爾尼諾現象|厄爾尼諾/g, '聖嬰現象')
-              .replace(/拉尼娜現象|拉尼娜/g, '反聖嬰現象')
-              .replace(/特朗普/g, '川普')
-              .replace(/奧巴馬/g, '歐巴馬')
-              .replace(/普京/g, '普丁')
-              .replace(/澤連斯基/g, '澤倫斯基')
-              .replace(/人工智能/g, 'AI 人工智慧')
-              .replace(/信息/g, '資訊')
-              .replace(/視頻/g, '影片')
-              .replace(/軟件/g, '軟體')
-              .replace(/硬件/g, '硬體')
-              .replace(/網絡/g, '網路');
-          } catch {
-            return '';
+            if (rawZh) return normalizeTw(rawZh);
           }
-        })
-      );
+        } catch {
+          // 切換備援路線
+        }
+
+        // 路線 B：MyMemory 公開翻譯備援（避免 Cloudflare IP 單點被擋）
+        try {
+          const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=en|zh-TW`;
+          const mmRes = await fetch(mmUrl);
+          if (mmRes.ok) {
+            const mmData = (await mmRes.json()) as any;
+            const mmZh = (mmData?.responseData?.translatedText || '').trim();
+            if (mmZh && !/MYMEMORY WARNING/i.test(mmZh)) return normalizeTw(mmZh);
+          }
+        } catch {
+          // 忽略
+        }
+
+        return '';
+      };
+
+      // 每批 5 句依序執行，避免瞬間併發觸發 Cloudflare 節點風控
+      const results: string[] = [];
+      const batchSize = 5;
+      for (let i = 0; i < sentences.length; i += batchSize) {
+        const batch = sentences.slice(i, i + batchSize);
+        const batchRes = await Promise.all(batch.map((s) => translateOne(s)));
+        results.push(...batchRes);
+      }
+
       return jsonRes({ ok: true, translations: results });
     } catch (err: any) {
       return jsonRes({ ok: false, error: err?.message || 'Translate failed' }, 500);
     }
   }
-
-  // 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
+// 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
   const targetUrl = url.searchParams.get('url');
   if (!targetUrl) {
     return jsonRes({ ok: false, error: 'Missing url' }, 400);
@@ -264,3 +300,4 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
   }
 };
+
