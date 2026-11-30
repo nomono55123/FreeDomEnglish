@@ -1,0 +1,16 @@
+﻿{
+  "name": "Hydrogen 雙語深度有聲書庫",
+  "short_name": "Hydrogen",
+  "description": "跨裝置同步的雙語外媒精讀、語境生字庫與費曼筆記 App",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

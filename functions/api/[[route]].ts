@@ -1,0 +1,266 @@
+﻿interface Env {
+  HYDROGEN_KV?: {
+    get: (key: string) => Promise<string | null>;
+    put: (key: string, value: string) => Promise<void>;
+  };
+}
+
+const corsHeaders = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
+const jsonRes = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: corsHeaders });
+
+const hashPassword = async (pwd: string): Promise<string> => {
+  const data = new TextEncoder().encode(`hydrogen_salt_${pwd}`);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+};
+
+const decodeEntities = (s: string) =>
+  s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;|&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const fetchWithFallback = async (targetUrl: string): Promise<string> => {
+  const routes = [
+    targetUrl,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+    `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
+  ];
+  let lastStatus = 0;
+  for (const route of routes) {
+    try {
+      const res = await fetch(route, {
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
+          Accept: 'application/rss+xml, application/xml, text/xml, text/html, */*',
+        },
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (text && text.length > 200) return text;
+      }
+      lastStatus = res.status;
+    } catch {
+      // 換下一條路線
+    }
+  }
+  throw new Error(`HTTP ${lastStatus || 'Blocked'}`);
+};
+
+export const onRequest = async (context: { request: Request; env: Env }) => {
+  const { request, env } = context;
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  // 1. 帳號驗證與自動註冊 (/api/auth)
+  if (pathname.startsWith('/api/auth') && request.method === 'POST') {
+    try {
+      if (!env.HYDROGEN_KV) {
+        return jsonRes({ ok: false, error: '尚未綁定 Cloudflare KV（HYDROGEN_KV），請至 Cloudflare 後台綁定 KV 命名空間' }, 500);
+      }
+      const { username, password, initialPayload } = (await request.json()) as any;
+      const cleanUser = String(username || '').trim().toLowerCase();
+      const cleanPwd = String(password || '').trim();
+
+      if (!cleanUser || cleanUser.length < 2 || !cleanPwd || cleanPwd.length < 3) {
+        return jsonRes({ ok: false, error: '帳號至少需 2 個字元，密碼至少需 3 個字元' }, 400);
+      }
+
+      const pwdHash = await hashPassword(cleanPwd);
+      const kvKey = `user:${cleanUser}`;
+      const existingRaw = await env.HYDROGEN_KV.get(kvKey);
+
+      if (!existingRaw) {
+        const seedData = initialPayload || {};
+        const newRecord = {
+          username: cleanUser,
+          passwordHash: pwdHash,
+          data: {
+            articles: seedData.articles || [],
+            vocabList: seedData.vocabList || [],
+            capturedIds: seedData.capturedIds || [],
+            userNotes: seedData.userNotes || {},
+            geminiKey: seedData.geminiKey || '',
+            lastDeletedAt: seedData.lastDeletedAt || 0,
+            updatedAt: Date.now(),
+          },
+        };
+        await env.HYDROGEN_KV.put(kvKey, JSON.stringify(newRecord));
+        return jsonRes({ ok: true, isNew: true, token: pwdHash, data: newRecord.data });
+      }
+
+      const existing = JSON.parse(existingRaw);
+      if (existing.passwordHash !== pwdHash) {
+        return jsonRes({ ok: false, error: '密碼錯誤（若要註冊新帳號請換一個帳號 ID）' }, 401);
+      }
+
+      return jsonRes({ ok: true, isNew: false, token: pwdHash, data: existing.data || {} });
+    } catch (err: any) {
+      return jsonRes({ ok: false, error: err?.message || 'Auth error' }, 500);
+    }
+  }
+
+  // 2. 跨裝置雲端同步 (/api/sync)
+  if (pathname.startsWith('/api/sync')) {
+    const username = (url.searchParams.get('user') || '').trim().toLowerCase();
+    const token = (url.searchParams.get('token') || '').trim();
+    if (!username || !token || !env.HYDROGEN_KV) {
+      return jsonRes({ empty: true });
+    }
+
+    const kvKey = `user:${username}`;
+    const existingRaw = await env.HYDROGEN_KV.get(kvKey);
+    if (!existingRaw) return jsonRes({ ok: false, error: 'Unauthorized' }, 401);
+
+    const record = JSON.parse(existingRaw);
+    if (record.passwordHash !== token) {
+      return jsonRes({ ok: false, error: 'Unauthorized' }, 401);
+    }
+
+    if (request.method === 'GET') {
+      return jsonRes(record.data || { empty: true });
+    }
+
+    if (request.method === 'POST') {
+      try {
+        const incoming = await request.json();
+        record.data = incoming;
+        await env.HYDROGEN_KV.put(kvKey, JSON.stringify(record));
+        return jsonRes({ ok: true });
+      } catch (err: any) {
+        return jsonRes({ ok: false, error: err?.message || 'Sync write failed' }, 500);
+      }
+    }
+  }
+
+  // 3. 整篇繁中快速翻譯 (/api/translate)
+  if (pathname.startsWith('/api/translate') && request.method === 'POST') {
+    try {
+      const { sentences } = (await request.json()) as { sentences?: string[] };
+      if (!Array.isArray(sentences) || sentences.length === 0) {
+        return jsonRes({ ok: false, error: 'Empty sentences' }, 400);
+      }
+
+      const results = await Promise.all(
+        sentences.map(async (sentence: string) => {
+          try {
+            const gtUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(sentence)}`;
+            const gtRes = await fetch(gtUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+            const gtData = (await gtRes.json()) as any;
+            const rawZh = (gtData?.[0] || []).map((seg: any) => seg?.[0] || '').join('').trim();
+            return rawZh
+              .replace(/厄爾尼諾現象|厄爾尼諾/g, '聖嬰現象')
+              .replace(/拉尼娜現象|拉尼娜/g, '反聖嬰現象')
+              .replace(/特朗普/g, '川普')
+              .replace(/奧巴馬/g, '歐巴馬')
+              .replace(/普京/g, '普丁')
+              .replace(/澤連斯基/g, '澤倫斯基')
+              .replace(/人工智能/g, 'AI 人工智慧')
+              .replace(/信息/g, '資訊')
+              .replace(/視頻/g, '影片')
+              .replace(/軟件/g, '軟體')
+              .replace(/硬件/g, '硬體')
+              .replace(/網絡/g, '網路');
+          } catch {
+            return '';
+          }
+        })
+      );
+      return jsonRes({ ok: true, translations: results });
+    } catch (err: any) {
+      return jsonRes({ ok: false, error: err?.message || 'Translate failed' }, 500);
+    }
+  }
+
+  // 4 & 5. 外媒 RSS 列表與長文正文擷取 (/api/news, /api/article)
+  const targetUrl = url.searchParams.get('url');
+  if (!targetUrl) {
+    return jsonRes({ ok: false, error: 'Missing url' }, 400);
+  }
+
+  try {
+    const rawText = await fetchWithFallback(targetUrl);
+
+    if (pathname.startsWith('/api/news')) {
+      const blocks = rawText.match(/<(item|entry)\b[\s\S]*?<\/\1>/gi) || [];
+      const items = blocks
+        .map((block) => {
+          const titleM = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+          const linkM =
+            block.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*\/?>/i) ||
+            block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i) ||
+            block.match(/<guid\b[^>]*>(https?:\/\/[^<]+)<\/guid>/i);
+          const descM =
+            block.match(/<(description|summary|content:encoded|content)\b[^>]*>([\s\S]*?)<\/\1>/i);
+
+          return {
+            title: titleM ? decodeEntities(titleM[1]) : '',
+            link: linkM ? decodeEntities(linkM[1]) : '',
+            description: descM ? decodeEntities(descM[2]) : '',
+          };
+        })
+        .filter((it) => it.title && it.link.startsWith('http'));
+
+      return jsonRes({ ok: true, items });
+    }
+
+    let paragraphs: string[] = [];
+    const jsonLdMatches = rawText.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+    for (const tag of jsonLdMatches) {
+      const bodyMatch = tag.match(/"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      if (bodyMatch && bodyMatch[1]) {
+        try {
+          const fullBody = JSON.parse(`"${bodyMatch[1]}"`);
+          const splitParas = fullBody
+            .split(/\n+/)
+            .map((p: string) => decodeEntities(p))
+            .filter((p: string) => p.length >= 40);
+          if (splitParas.length >= 2) {
+            paragraphs = splitParas;
+            break;
+          }
+        } catch {
+          // 忽略
+        }
+      }
+    }
+
+    if (paragraphs.length < 2) {
+      const cleanedHtml = rawText.replace(/<(script|style|nav|header|footer|aside|form|svg|noscript)\b[\s\S]*?<\/\1>/gi, ' ');
+      const pMatches = cleanedHtml.match(/<p\b[^>]*>([\s\S]*?)<\/p>/gi) || [];
+      paragraphs = pMatches
+        .map((p) => decodeEntities(p))
+        .filter(
+          (p) =>
+            p.length >= 45 &&
+            /[.!?]["”']?$/.test(p) &&
+            !/cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i.test(p)
+        );
+    }
+
+    return jsonRes({ ok: true, paragraphs: paragraphs.filter((p) => !/^Additional reporting by\b/i.test(p)) });
+  } catch (err: any) {
+    return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
+  }
+};
