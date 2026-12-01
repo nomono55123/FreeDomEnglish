@@ -1573,7 +1573,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
             >
               先以訪客模式體驗（免設密碼，僅存於此裝置）
             </button>
-            <span className="text-[11px] text-zinc-600">
+            <span className="text-[11px] text-zinc-900">
               登入一次後系統將自動記住此裝置，無需重複輸入密碼
             </span>
           </div>
@@ -1745,7 +1745,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
             setUserNotes((prev) => ({ ...prev, [currentArticle.id]: e.target.value }))
           }
           placeholder="看著上面的關鍵詞，用你自己的話把這個故事的道理重新講一遍..."
-          className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-400/50"
+          className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm text-zinc-100 placeholder:text-zinc-900 focus:outline-none focus:border-amber-400/50"
         />
         <button
           onClick={handleVoiceNote}
@@ -1800,32 +1800,6 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   >
                     <Volume2 className="w-4 h-4" />
                   </button>
-                <button
-                  onClick={() => setLibraryFilter('queue')}
-                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition whitespace-nowrap ${
-                    libraryFilter === 'queue'
-                      ? 'border-emerald-400 text-emerald-300'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
-                  }`}
-                >
-                  待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})
-                </button>
-                <button
-                  onClick={() => {
-                    setAutoNextArticle((v) => {
-                      const next = !v;
-                      showToast(next ? '🔁 已開啟播完自動連播下一篇' : '⏹️ 已關閉自動連播');
-                      return next;
-                    });
-                  }}
-                  className={`ml-auto px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
-                    autoNextArticle
-                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                      : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
-                </button>
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">{selectedWord.phonetic}</p>
               </div>
@@ -2384,6 +2358,32 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 >
                   已收藏 (⭐ {articles.filter((a) => a.isStarred).length})
                 </button>
+                <button
+                  onClick={() => setLibraryFilter('queue')}
+                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition whitespace-nowrap ${
+                    libraryFilter === 'queue'
+                      ? 'border-emerald-400 text-emerald-300'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})
+                </button>
+                <button
+                  onClick={() => {
+                    setAutoNextArticle((v) => {
+                      const next = !v;
+                      showToast(next ? '🔁 已開啟播完自動連播下一篇' : '⏹️ 已關閉自動連播');
+                      return next;
+                    });
+                  }}
+                  className={`ml-auto px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
+                    autoNextArticle
+                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                      : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
+                </button>
               </div>
             </div>
 
@@ -2565,7 +2565,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                         </div>
                       )}
 
-                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">{article.summary}</p>
+                      <p className="text-xs text-zinc-800 line-clamp-2 leading-relaxed">{article.summary}</p>
 
                       {article.sourceUrl && (
                         <a
@@ -2687,17 +2687,17 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
             setPocketMode(false);
             showToast('☀️ 已退出省電防誤觸模式');
           }}
-          className="fixed inset-0 z-[9999] bg-black text-zinc-500 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
+          className="fixed inset-0 z-[9999] bg-black text-zinc-900 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
         >
-          <div className="text-xs tracking-widest uppercase text-zinc-700">
+          <div className="text-xs tracking-widest uppercase text-zinc-900">
             OLED 省電防誤觸模式 · 螢幕保持常亮
           </div>
 
           <div className="text-center max-w-sm space-y-3 pointer-events-none">
-            <p className="text-sm font-medium text-zinc-400 line-clamp-2">
+            <p className="text-sm font-medium text-zinc-800 line-clamp-2">
               {currentArticle.title}
             </p>
-            <p className="text-xs text-zinc-600">
+            <p className="text-xs text-zinc-900">
               第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · {isPlaying ? '▶ 朗讀中' : '⏸ 已暫停'}
             </p>
           </div>
@@ -2708,11 +2708,11 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 e.stopPropagation();
                 setIsPlaying((p) => !p);
               }}
-              className="px-6 py-2.5 rounded-full border border-zinc-800 text-zinc-400 text-xs active:bg-zinc-900"
+              className="px-6 py-2.5 rounded-full border border-zinc-900 text-zinc-800 text-xs active:bg-zinc-900"
             >
               {isPlaying ? '暫停朗讀' : '繼續朗讀'}
             </button>
-            <p className="text-xs text-zinc-600">
+            <p className="text-xs text-zinc-900">
               雙擊畫面任意處即可退出省電模式
             </p>
           </div>
@@ -2720,6 +2720,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
