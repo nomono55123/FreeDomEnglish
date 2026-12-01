@@ -703,6 +703,7 @@ export default function App() {
     });
   };
 
+  const [queuePanelOpen, setQueuePanelOpen] = useState(true);
   const [pocketMode, setPocketMode] = useState(false);
   const wakeLockRef = useRef<any>(null);
 
@@ -2072,17 +2073,80 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
             })}
           </nav>
 
-          <div
-            onClick={() => setActiveTab('player')}
-            className="bg-zinc-900/70 border border-zinc-800/80 hover:border-amber-400/30 rounded-2xl p-3.5 cursor-pointer transition space-y-1.5"
-          >
-            <p className="text-[11px] text-amber-300/90 font-medium">正在精讀</p>
-            <p className="text-xs font-semibold text-white line-clamp-2 leading-relaxed">
-              {currentArticle.title}
-            </p>
-            <p className="text-[11px] text-zinc-500">
-              進度：第 {currentIndex + 1} / {currentArticle.sentences.length} 句
-            </p>
+          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <button
+                onClick={() => setQueuePanelOpen((o) => !o)}
+                className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition text-left"
+              >
+                <span>{queuePanelOpen ? '▾' : '▸'}</span>
+                <span>待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})</span>
+              </button>
+              <button
+                onClick={() => {
+                  setAutoNextArticle((v) => {
+                    const next = !v;
+                    showToast(next ? '🔁 已開啟自動連播' : '⏹️ 已關閉自動連播');
+                    return next;
+                  });
+                }}
+                title="播完本篇後自動跳下一篇繼續播放"
+                className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition whitespace-nowrap ${
+                  autoNextArticle
+                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {autoNextArticle ? '🔁 連播：開' : '🔁 連播：關'}
+              </button>
+            </div>
+
+            {queuePanelOpen && (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                {queueIds.filter((id) => articles.some((a) => a.id === id)).length === 0 ? (
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    尚未加入文章，可至「文章書庫」點選 <span className="text-zinc-300">+ 待播</span> 排隊。
+                  </p>
+                ) : (
+                  queueIds
+                    .map((id) => articles.find((a) => a.id === id))
+                    .filter((a): a is Article => Boolean(a))
+                    .map((qArt, idx) => {
+                      const isCur = qArt.id === currentArticle.id;
+                      return (
+                        <div
+                          key={qArt.id}
+                          className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition cursor-pointer ${
+                            isCur
+                              ? 'bg-amber-400/15 border border-amber-400/30 text-amber-200'
+                              : 'bg-zinc-950/60 hover:bg-zinc-800/80 text-zinc-300 border border-transparent'
+                          }`}
+                          onClick={() => {
+                            setCurrentArticleId(qArt.id);
+                            setCurrentIndex(0);
+                            setActiveTab('player');
+                          }}
+                        >
+                          <span className="truncate">
+                            <span className="text-zinc-500 mr-1.5 font-mono">{idx + 1}.</span>
+                            {qArt.title}
+                          </span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleQueueArticle(qArt.id);
+                            }}
+                            title="移出待播"
+                            className="text-zinc-500 hover:text-rose-400 px-1 shrink-0"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2725,6 +2789,8 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
+
 
 
 
