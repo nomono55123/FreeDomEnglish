@@ -531,17 +531,6 @@ export default function App() {
 
   const queueIdsRef = useRef<string[]>(queueIds);
   const autoNextRef = useRef<boolean>(autoNextArticle);
-  const pendingAutoPlayRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    if (pendingAutoPlayRef.current) {
-      pendingAutoPlayRef.current = false;
-      const timer = setTimeout(() => {
-        setIsPlaying(true);
-      }, 80);
-      return () => clearTimeout(timer);
-    }
-  }, [currentArticleId]);
   useEffect(() => { queueIdsRef.current = queueIds; }, [queueIds]);
   useEffect(() => { autoNextRef.current = autoNextArticle; }, [autoNextArticle]);
 
@@ -630,11 +619,9 @@ export default function App() {
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
-          pendingAutoPlayRef.current = true;
-          setIsPlaying(false);
           setCurrentIndex(0);
           setCurrentArticleId(nextId);
-          showToast('⏭️ 已切換至下一篇，自動開始朗讀...');
+          showToast('⏭️ 自動連播下一篇...');
         } else {
           setIsPlaying(false);
           showToast('🎉 待播清單全部聽讀完成！');
@@ -2815,6 +2802,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
