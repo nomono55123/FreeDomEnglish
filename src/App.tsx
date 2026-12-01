@@ -431,11 +431,16 @@ export default function App() {
 
         if (Array.isArray(serverData.vocabList)) {
           setVocabList((prev) => {
+            let deletedSet = new Set<string>();
+            try {
+              const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
+              if (delRaw) deletedSet = new Set<string>(JSON.parse(delRaw));
+            } catch {}
             const seen = new Set<string>();
             const merged: VocabItem[] = [];
             for (const item of [...prev, ...serverData.vocabList]) {
               const key = item.word.trim().toLowerCase();
-              if (key && !seen.has(key)) {
+              if (key && !seen.has(key) && !deletedSet.has(key)) {
                 seen.add(key);
                 merged.push({ ...item, word: key });
               }
@@ -1000,8 +1005,36 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       userNotes,
       geminiKey,
     });
+        try {
+      const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
+      const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
+      if (delSet.delete(cleanWord)) {
+        localStorage.setItem('hydrogen_deleted_vocab_v1', JSON.stringify(Array.from(delSet)));
+      }
+    } catch {}
     showToast(`✅ 已加入並同步生字：${cleanWord}`);
     setSelectedWord(null);
+  };
+
+  const removeFromVocab = (id: string, word: string) => {
+    const cleanWord = word.trim().toLowerCase();
+    const nextVocab = vocabList.filter((item) => item.id !== id && item.word.trim().toLowerCase() !== cleanWord);
+    setVocabList(nextVocab);
+    try {
+      localStorage.setItem('hydrogen_vocab', JSON.stringify(nextVocab));
+      const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
+      const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
+      if (cleanWord) delSet.add(cleanWord);
+      localStorage.setItem('hydrogen_deleted_vocab_v1', JSON.stringify(Array.from(delSet)));
+    } catch {}
+    pushStateToServer({
+      articles,
+      vocabList: nextVocab,
+      capturedIds,
+      userNotes,
+      geminiKey,
+    });
+    showToast(`🗑️ 已移出生字庫：${word}`);
   };
 
   const splitEnglishSentences = (rawEnglishContent: string): string[] => {
@@ -2729,7 +2762,16 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                       </div>
                       <p className="text-xs text-zinc-500">{v.phonetic}</p>
                     </div>
-                    <span className="text-sm text-amber-200 font-medium">{v.meaning}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-sm text-amber-200 font-medium">{v.meaning}</span>
+                      <button
+                        onClick={() => removeFromVocab(v.id, v.word)}
+                        title="從生字庫移出"
+                        className="px-2 py-1 rounded-lg bg-zinc-800/80 hover:bg-rose-500/20 border border-zinc-700/80 hover:border-rose-400/40 text-zinc-400 hover:text-rose-300 text-xs transition"
+                      >
+                        ✕ 移出
+                      </button>
+                    </div>
                   </div>
 
                   <button
@@ -2824,6 +2866,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
