@@ -509,37 +509,6 @@ export default function App() {
     }
   };
 
-  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  const getBgAudio = () => {
-    if (!bgAudioRef.current) {
-      const audio = new Audio();
-      audio.setAttribute('playsinline', 'true');
-      audio.preload = 'auto';
-      bgAudioRef.current = audio;
-    }
-    return bgAudioRef.current;
-  };
-
-  useEffect(() => {
-    if (!('mediaSession' in navigator) || !currentArticle) return;
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: currentArticle.title,
-        artist: `Hydrogen 精讀 · 第 ${currentIndex + 1} / ${currentArticle.sentences.length} 句`,
-        album: 'Hydrogen 雙語聽讀',
-      });
-      navigator.mediaSession.setActionHandler('play', () => setIsPlaying(true));
-      navigator.mediaSession.setActionHandler('pause', () => setIsPlaying(false));
-      navigator.mediaSession.setActionHandler('previoustrack', () =>
-        setCurrentIndex((prev) => Math.max(0, prev - 1))
-      );
-      navigator.mediaSession.setActionHandler('nexttrack', () =>
-        setCurrentIndex((prev) => Math.min(currentArticle.sentences.length - 1, prev + 1))
-      );
-    } catch {}
-  }, [currentArticle, currentIndex, isPlaying]);
-
   const speakText = (text: string, lang: 'en-US' | 'zh-TW', sessionId: number): Promise<void> => {
     return new Promise((resolve) => {
       if (!text.trim() || playSessionRef.current !== sessionId) {
@@ -547,40 +516,22 @@ export default function App() {
         return;
       }
 
-      const fallbackBrowserTts = () => {
-        if (playSessionRef.current !== sessionId) {
-          resolve();
-          return;
-        }
-        if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = lang;
-        utterance.rate = speechRate;
-        const voices = window.speechSynthesis.getVoices();
-        const preferred = voices.find((v) =>
-          lang === 'en-US'
-            ? v.lang.includes('en') && (v.name.includes('Natural') || v.name.includes('Aria') || v.name.includes('Jenny'))
-            : v.lang.includes('zh-TW') && (v.name.includes('Natural') || v.name.includes('HsiaoChen'))
-        );
-        if (preferred) utterance.voice = preferred;
-        utterance.onend = () => resolve();
-        utterance.onerror = () => resolve();
-        window.speechSynthesis.speak(utterance);
-      };
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = lang;
+      utterance.rate = speechRate;
 
-      try {
-        const audio = getBgAudio();
-        const ttsUrl = `/api/tts?text=${encodeURIComponent(text.slice(0, 750))}&lang=${encodeURIComponent(lang)}&rate=${speechRate}`;
-        audio.onended = () => resolve();
-        audio.onerror = () => fallbackBrowserTts();
-        audio.src = ttsUrl;
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch(() => fallbackBrowserTts());
-        }
-      } catch {
-        fallbackBrowserTts();
-      }
+      const voices = window.speechSynthesis.getVoices();
+      const preferred = voices.find((v) =>
+        lang === 'en-US'
+          ? v.lang.includes('en') && (v.name.includes('Ava') || v.name.includes('Enhanced') || v.name.includes('Natural') || v.name.includes('Aria'))
+          : v.lang.includes('zh-TW') && (v.name.includes('Meijia') || v.name.includes('Natural') || v.name.includes('HsiaoChen'))
+      );
+      if (preferred) utterance.voice = preferred;
+
+      utterance.onend = () => resolve();
+      utterance.onerror = () => resolve();
+      window.speechSynthesis.speak(utterance);
     });
   };
 
@@ -592,7 +543,7 @@ export default function App() {
     });
 
   useEffect(() => {
-    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     const sessionId = ++playSessionRef.current;
 
     if (!isPlaying) return;
@@ -635,7 +586,7 @@ export default function App() {
     runSequence();
 
     return () => {
-      if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+      window.speechSynthesis.cancel();
     };
   }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping]);
 
@@ -666,7 +617,7 @@ export default function App() {
 
   const triggerSmartPrev = () => {
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
-    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
       setIsPlaying(false);
@@ -1304,7 +1255,7 @@ ${chunkEn}`;
     }
 
     setIsPlaying(false);
-    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     setShadowingResult(null);
 
     const recognition = new SpeechRecognition();
@@ -1381,7 +1332,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
   const exportToPdf = () => {
     setIsPlaying(false);
-    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     const capturedSentences = currentArticle.sentences.filter((s) => capturedIds.includes(s.id));
     const noteText = userNotes[currentArticle.id] || '';
     const vocabWordsSet = new Set(vocabList.map((v) => v.word.toLowerCase()));
@@ -1488,7 +1439,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
   const runAudioQuiz = async () => {
     if (vocabList.length === 0) return;
     setIsPlaying(false);
-    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     const sessionId = ++playSessionRef.current;
 
     for (let i = 0; i < vocabList.length; i++) {
@@ -2389,10 +2340,11 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </div>
             </div>
 
-            {/* 難度與主題雙軸過濾膠囊 */}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-zinc-500">難度：</span>
-              {(['all', 'Easy', 'Med', 'Hard'] as const).map((lv) => (
+            {/* 難度與主題雙軸獨立兩行過濾 */}
+            <div className="space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-zinc-400 font-medium w-11 shrink-0">難度：</span>
+                {(['all', 'Easy', 'Med', 'Hard'] as const).map((lv) => (
                 <button
                   key={lv}
                   onClick={() => setLevelFilter(lv)}
@@ -2405,10 +2357,10 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   {lv === 'all' ? '全部難度' : lv}
                 </button>
               ))}
-
-              <span className="text-zinc-700 mx-1">|</span>
-              <span className="text-zinc-500">主題：</span>
-              <button
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-zinc-400 font-medium w-11 shrink-0">主題：</span>
+                <button
                 onClick={() => setTopicFilter('all')}
                 className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
                   topicFilter === 'all'
@@ -2431,6 +2383,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   {tp}
                 </button>
               ))}
+              </div>
             </div>
 
             {filteredArticles.length === 0 ? (
@@ -2683,6 +2636,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
 
 
 
