@@ -129,8 +129,8 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
   const longWordCount = allWords.filter((w) => w.replace(/-/g, '').length >= 8).length;
   const longWordRatio = longWordCount / allWords.length;
 
-  if (avgWordsPerSentence >= 22 || longWordRatio >= 0.23) return 'Hard';
-  if (avgWordsPerSentence <= 14 && longWordRatio < 0.15) return 'Easy';
+  if (avgWordsPerSentence > 20 || longWordRatio >= 0.20) return 'Hard';
+  if (avgWordsPerSentence < 14 && longWordRatio < 0.15) return 'Easy';
   return 'Med';
 };
 
@@ -154,10 +154,13 @@ const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): Top
 };
 
 const normalizeDifficultyBadge = (rawLevel: string | undefined, sentences: { en: string }[]): DifficultyLevel => {
+  if (Array.isArray(sentences) && sentences.length > 0) {
+    return calcDifficultyFromSentences(sentences);
+  }
   if (rawLevel === 'Easy' || rawLevel === 'Med' || rawLevel === 'Hard') return rawLevel;
   if (/b1|a2|easy/i.test(String(rawLevel || ''))) return 'Easy';
   if (/c1|c2|hard/i.test(String(rawLevel || ''))) return 'Hard';
-  return calcDifficultyFromSentences(sentences);
+  return 'Med';
 };
 
 const cleanZhPrefix = (zh: string) =>
