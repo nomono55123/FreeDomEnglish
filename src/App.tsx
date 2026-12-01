@@ -1936,7 +1936,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                             className="w-full flex items-center justify-between gap-2 p-3 rounded-2xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-800 text-left transition disabled:opacity-50 cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-medium text-white truncate">{feed.name}</p>
+                              <p className="text-xs sm:text-sm font-medium text-white truncate md:whitespace-normal md:leading-snug">{feed.name}</p>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className={`text-[11px] px-2 py-0.5 rounded-full border font-medium ${difficultyBadgeClass(feed.hintLevel)}`}>
