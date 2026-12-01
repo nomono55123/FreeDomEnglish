@@ -38,7 +38,7 @@ type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
 type TabType = 'player' | 'library' | 'vocab' | 'notes';
 type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
-type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語';
+type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事';
 
 interface FeedSource {
   name: string;
@@ -101,7 +101,7 @@ const RSS_FEEDS: FeedSource[] = [
     hintLevel: 'Med',
   },
 ];
-const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語'];
+const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
 
 const CANDIDATE_MODELS = [
   'gemini-3.8-flash',
@@ -137,6 +137,10 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
 // 依文章內容與來源推斷四大興趣主題標籤
 const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): TopicCategory => {
   if (fallbackTopic) return fallbackTopic;
+  const rawText = `${art.title || ''} ${art.sourceUrl || ''}`.toLowerCase();
+  if (/aljazeera|ukraine|russia|oil|crude|opec|global market|geopolitic|nato|tariff|gaza|israel|iran|world economy/.test(rawText)) {
+    return '國際時事';
+  }
   const existing = (art as any).topic as TopicCategory | undefined;
   if (existing && TOPIC_LIST.includes(existing)) return existing;
 
