@@ -900,47 +900,11 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   };
 
   const streamTranslateArticle = async (articleId: string, sentences: { id: string; en: string; zh: string }[]) => {
-    let initialTranslations: string[] = [];
-
-    try {
-      const res = await fetchWithTimeout(
-        '/api/translate',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sentences: sentences.map((s) => s.en) }),
-        },
-        12000
-      );
-      const data = await res.json();
-      if (data.ok && Array.isArray(data.translations)) {
-        initialTranslations = data.translations;
-        setArticles((prev) =>
-          prev.map((a) => {
-            if (a.id !== articleId) return a;
-            return {
-              ...a,
-              title: data.translations[0] ? data.translations[0].replace(/[。.]$/, '') : a.title,
-              summary: data.translations.slice(0, 2).join(' ') || a.summary,
-              sentences: a.sentences.map((s, idx) => ({
-                ...s,
-                zh: data.translations[idx] || cleanZhPrefix(s.zh),
-              })),
-            };
-          })
-        );
-        showToast('⚡ 翻譯已載入，背景語義潤飾中...');
-      } else {
-        showToast('⚠️ 翻譯通道暫時異常，請點「重新翻譯」');
-        return;
-      }
-    } catch {
-      showToast('⚠️ 翻譯連線逾時，請點「重新翻譯」');
+    const cleanKey = geminiKey.trim();
+    if (!cleanKey) {
+      showToast('⚠️ 請先在右上角設定填入 Gemini API Key');
       return;
     }
-
-    const cleanKey = geminiKey.trim();
-    if (!cleanKey) return;
 
     const flashModels = [
       'gemini-3.5-flash-lite',
@@ -949,6 +913,8 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       'gemini-4-hydrogen',
     ];
 
+    showToast('✨ AI 正在逐段直譯與在地化潤飾...');
+
     const CHUNK_SIZE = 15;
     let polishedCount = 0;
 
@@ -956,18 +922,18 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       const end = Math.min(start + CHUNK_SIZE, sentences.length);
       const isFirstChunk = start === 0;
 
-      const chunkPairs = sentences
+      const chunkEn = sentences
         .slice(start, end)
-        .map((s, offset) => `[${start + offset + 1}] EN: ${s.en}\n機翻初稿: ${initialTranslations[start + offset] || ''}`)
+        .map((s, offset) => `[${start + offset + 1}] ${s.en}`)
         .join('\n');
 
       const headerSpec = isFirstChunk
         ? `請在第一行先輸出：TITLE: 精準傳神的台灣繁中標題\n第二行輸出：SUMMARY: 一句話白話文點破文章核心\n第三行輸出：KEYWORDS: 關鍵英文詞1, 關鍵英文詞2, 關鍵英文詞3\n接著`
         : '';
 
-      const prompt = `你是一位台灣資深外電編譯。請將下列「機翻初稿」潤飾為自然流暢、去翻譯腔的台灣繁體中文（意譯優先，符合科普雜誌或《報導者》風格，嚴禁生硬直譯）。
-${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出潤飾後的中文，不要多餘解釋：
-${chunkPairs}`;
+      const prompt = `你是一位台灣資深外電編譯。請將下列英文句子直接翻譯並潤飾為自然流暢、去翻譯腔的台灣繁體中文（意譯優先，符合科普雜誌或《報導者》風格，嚴禁生硬直譯，也絕不可保留英文原句）。
+${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出繁體中文譯文，不要多餘解釋：
+${chunkEn}`;
 
       let chunkSuccess = false;
       for (const model of flashModels) {
@@ -979,7 +945,7 @@ ${chunkPairs}`;
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
             },
-            20000
+            22000
           );
           if (!aiRes.ok) continue;
 
@@ -1036,12 +1002,14 @@ ${chunkPairs}`;
 
       if (!chunkSuccess) break;
       if (end < sentences.length) {
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1200));
       }
     }
 
     if (polishedCount > 0) {
-      showToast(`✨ 背景語義潤飾完成（共 ${polishedCount} 句）！`);
+      showToast(`✨ 翻譯與潤飾完成（共 ${polishedCount} 句）！`);
+    } else {
+      showToast('⚠️ 翻譯暫時受限，請稍後再點「重新翻譯」');
     }
   };
 
@@ -2589,6 +2557,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
 
 
 
