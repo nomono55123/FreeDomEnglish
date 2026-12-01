@@ -218,7 +218,7 @@ export default function App() {
   const [isLooping, setIsLooping] = useState<boolean>(false);
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('bilingual');
   const [audioMode, setAudioMode] = useState<AudioMode>('en_only');
-  const [speechRate, setSpeechRate] = useState<number>(0.7);
+  const [speechRate, setSpeechRate] = useState<number>(0.8);
   const [pauseGap, setPauseGap] = useState<number>(1.2);
 
   // 書庫雙軸篩選：難度（All / Easy / Med / Hard）與興趣主題（All / 四大主題）
@@ -1577,7 +1577,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     setAudioMode(order[(order.indexOf(audioMode) + 1) % order.length]);
   };
   const cycleSpeechRate = () => {
-    const rates = [0.7, 0.85, 1.0, 1.15];
+    const rates = [0.75, 0.85, 1.0, 1.15];
     const next = rates[(rates.indexOf(speechRate) + 1) % rates.length];
     setSpeechRate(next);
     showToast(`語速切換為 ${next.toFixed(2)}x`);
