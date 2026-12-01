@@ -222,7 +222,7 @@ export default function App() {
   const [pauseGap, setPauseGap] = useState<number>(1.2);
 
   // 書庫雙軸篩選：難度（All / Easy / Med / Hard）與興趣主題（All / 四大主題）
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'starred'>('all');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'starred' | 'queue'>('all');
   const [levelFilter, setLevelFilter] = useState<'all' | DifficultyLevel>('all');
   const [topicFilter, setTopicFilter] = useState<'all' | TopicCategory>('all');
 
@@ -509,24 +509,78 @@ export default function App() {
     }
   };
 
+  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const getBgAudio = () => {
+    if (!bgAudioRef.current) {
+      const audio = new Audio();
+      audio.setAttribute('playsinline', 'true');
+      audio.preload = 'auto';
+      bgAudioRef.current = audio;
+    }
+    return bgAudioRef.current;
+  };
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !currentArticle) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentArticle.title,
+        artist: `Hydrogen 精讀 · 第 ${currentIndex + 1} / ${currentArticle.sentences.length} 句`,
+        album: 'Hydrogen 雙語聽讀',
+      });
+      navigator.mediaSession.setActionHandler('play', () => setIsPlaying(true));
+      navigator.mediaSession.setActionHandler('pause', () => setIsPlaying(false));
+      navigator.mediaSession.setActionHandler('previoustrack', () =>
+        setCurrentIndex((prev) => Math.max(0, prev - 1))
+      );
+      navigator.mediaSession.setActionHandler('nexttrack', () =>
+        setCurrentIndex((prev) => Math.min(currentArticle.sentences.length - 1, prev + 1))
+      );
+    } catch {}
+  }, [currentArticle, currentIndex, isPlaying]);
+
   const speakText = (text: string, lang: 'en-US' | 'zh-TW', sessionId: number): Promise<void> => {
     return new Promise((resolve) => {
-      if (playSessionRef.current !== sessionId) return resolve();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang;
-      utterance.rate = lang === 'en-US' ? speechRate : Math.min(1.3, speechRate + 0.08);
+      if (!text.trim() || playSessionRef.current !== sessionId) {
+        resolve();
+        return;
+      }
 
-      const voices = window.speechSynthesis.getVoices();
-      const preferred = voices.find((v) =>
-        lang === 'en-US'
-          ? v.lang.includes('en') && (v.name.includes('Natural') || v.name.includes('Aria') || v.name.includes('Jenny'))
-          : v.lang.includes('zh-TW') && (v.name.includes('Natural') || v.name.includes('HsiaoChen'))
-      );
-      if (preferred) utterance.voice = preferred;
+      const fallbackBrowserTts = () => {
+        if (playSessionRef.current !== sessionId) {
+          resolve();
+          return;
+        }
+        if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = lang;
+        utterance.rate = speechRate;
+        const voices = window.speechSynthesis.getVoices();
+        const preferred = voices.find((v) =>
+          lang === 'en-US'
+            ? v.lang.includes('en') && (v.name.includes('Natural') || v.name.includes('Aria') || v.name.includes('Jenny'))
+            : v.lang.includes('zh-TW') && (v.name.includes('Natural') || v.name.includes('HsiaoChen'))
+        );
+        if (preferred) utterance.voice = preferred;
+        utterance.onend = () => resolve();
+        utterance.onerror = () => resolve();
+        window.speechSynthesis.speak(utterance);
+      };
 
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
-      window.speechSynthesis.speak(utterance);
+      try {
+        const audio = getBgAudio();
+        const ttsUrl = `/api/tts?text=${encodeURIComponent(text.slice(0, 750))}&lang=${encodeURIComponent(lang)}&rate=${speechRate}`;
+        audio.onended = () => resolve();
+        audio.onerror = () => fallbackBrowserTts();
+        audio.src = ttsUrl;
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => fallbackBrowserTts());
+        }
+      } catch {
+        fallbackBrowserTts();
+      }
     });
   };
 
@@ -538,7 +592,7 @@ export default function App() {
     });
 
   useEffect(() => {
-    window.speechSynthesis.cancel();
+    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     const sessionId = ++playSessionRef.current;
 
     if (!isPlaying) return;
@@ -581,7 +635,7 @@ export default function App() {
     runSequence();
 
     return () => {
-      window.speechSynthesis.cancel();
+      if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     };
   }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping]);
 
@@ -612,7 +666,7 @@ export default function App() {
 
   const triggerSmartPrev = () => {
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
-    window.speechSynthesis.cancel();
+    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
       setIsPlaying(false);
@@ -1250,7 +1304,7 @@ ${chunkEn}`;
     }
 
     setIsPlaying(false);
-    window.speechSynthesis.cancel();
+    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     setShadowingResult(null);
 
     const recognition = new SpeechRecognition();
@@ -1327,7 +1381,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
   const exportToPdf = () => {
     setIsPlaying(false);
-    window.speechSynthesis.cancel();
+    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     const capturedSentences = currentArticle.sentences.filter((s) => capturedIds.includes(s.id));
     const noteText = userNotes[currentArticle.id] || '';
     const vocabWordsSet = new Set(vocabList.map((v) => v.word.toLowerCase()));
@@ -1434,7 +1488,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
   const runAudioQuiz = async () => {
     if (vocabList.length === 0) return;
     setIsPlaying(false);
-    window.speechSynthesis.cancel();
+    if (bgAudioRef.current) { bgAudioRef.current.pause(); } window.speechSynthesis.cancel();
     const sessionId = ++playSessionRef.current;
 
     for (let i = 0; i < vocabList.length; i++) {
@@ -1721,6 +1775,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
   const filteredArticles = articles.filter((a) => {
     if (libraryFilter === 'starred' && !a.isStarred) return false;
+      if (libraryFilter === 'queue' && !queueIds.includes(a.id)) return false;
     const artLevel = normalizeDifficultyBadge(a.level, a.sentences || []);
     if (levelFilter !== 'all' && artLevel !== levelFilter) return false;
     const artTopic = inferTopicFromArticle(a);
@@ -2144,7 +2199,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </button>
               <button
                 onClick={() => toggleStarArticle(currentArticle.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 ${
+                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   currentArticle.isStarred
                     ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400'
@@ -2155,7 +2210,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </button>
               <button
                 onClick={() => toggleQueueArticle(currentArticle.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 ${
+                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   queueIds.includes(currentArticle.id)
                     ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
@@ -2173,7 +2228,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                     return next;
                   });
                 }}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 ${
+                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   autoNextArticle
                     ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
@@ -2443,7 +2498,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
                           <button
                             onClick={() => toggleStarArticle(article.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition ${
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
                               article.isStarred
                                 ? 'bg-amber-400/20 text-amber-300 border border-amber-400/30'
                                 : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-amber-200'
@@ -2454,7 +2509,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                           </button>
                           <button
                             onClick={() => toggleQueueArticle(article.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition ${
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
                               queueIds.includes(article.id)
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
                                 : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-emerald-200'
@@ -2628,6 +2683,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
 
 
 
