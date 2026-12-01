@@ -529,6 +529,11 @@ export default function App() {
     try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
   }, [autoNextArticle]);
 
+  const queueIdsRef = useRef<string[]>(queueIds);
+  const autoNextRef = useRef<boolean>(autoNextArticle);
+  useEffect(() => { queueIdsRef.current = queueIds; }, [queueIds]);
+  useEffect(() => { autoNextRef.current = autoNextArticle; }, [autoNextArticle]);
+
   const toggleQueueArticle = (id: string) => {
     setQueueIds((prev) => {
       if (prev.includes(id)) {
@@ -2720,6 +2725,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
