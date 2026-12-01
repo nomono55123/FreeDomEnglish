@@ -2119,7 +2119,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
                 }}
                 title="純黑省電＋螢幕不休眠＋防誤觸"
-                className="px-3.5 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-1.5 transition shrink-0"
+                className="md:hidden px-3.5 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-1.5 transition shrink-0"
               >
                 🌙 口袋
               </button>
@@ -2725,6 +2725,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
