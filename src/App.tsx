@@ -100,6 +100,19 @@ const RSS_FEEDS: FeedSource[] = [
     topic: '國際物語',
     hintLevel: 'Med',
   },
+  // 🌐 國際時事（全球地緣政治、能源石油、世界股市）
+  {
+    name: 'Al Jazeera World（全球地緣政治、俄烏與能源局勢）',
+    url: 'https://www.aljazeera.com/xml/rss/all.xml',
+    topic: '國際時事',
+    hintLevel: 'Med',
+  },
+  {
+    name: 'CNBC World Markets（世界股市、原油與全球總經）',
+    url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362',
+    topic: '國際時事',
+    hintLevel: 'Med',
+  },
 ];
 const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
 
@@ -1911,7 +1924,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto"
+            className="w-full max-w-lg md:max-w-4xl bg-zinc-900 border border-zinc-800 rounded-3xl p-5 md:p-6 space-y-4 max-h-[85dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-white flex items-center gap-2">
@@ -1923,10 +1936,10 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </button>
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              依你的四大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
+              依你的五大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
             </p>
 
-            <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {TOPIC_LIST.map((topicName) => {
                 const feedsInTopic = RSS_FEEDS.filter((f) => f.topic === topicName);
                 return (
