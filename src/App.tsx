@@ -529,6 +529,8 @@ export default function App() {
     try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
   }, [autoNextArticle]);
 
+  const articlesRef = useRef<Article[]>(articles);
+  useEffect(() => { articlesRef.current = articles; }, [articles]);
   const queueIdsRef = useRef<string[]>(queueIds);
   const autoNextRef = useRef<boolean>(autoNextArticle);
   useEffect(() => { queueIdsRef.current = queueIds; }, [queueIds]);
@@ -613,9 +615,9 @@ export default function App() {
         setTimeout(() => setIsPlaying(true), 40);
       } else if (currentIndex < currentArticle.sentences.length - 1) {
         setCurrentIndex((prev) => prev + 1);
-      } else if (autoNextRef.current && articles.length > 1) {
-        const validQueue = queueIdsRef.current.filter((qid) => articles.some((a) => a.id === qid));
-        const playlist = validQueue.length > 0 ? validQueue : articles.map((a) => a.id);
+      } else if (autoNextRef.current && articlesRef.current.length > 1) {
+        const validQueue = queueIdsRef.current.filter((qid) => articlesRef.current.some((a) => a.id === qid));
+        const playlist = validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
@@ -2802,6 +2804,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
