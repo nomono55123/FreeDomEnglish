@@ -662,6 +662,37 @@ export default function App() {
     });
   };
 
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('hydrogen_queue_v1');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [autoNextArticle, setAutoNextArticle] = useState<boolean>(() => {
+    return localStorage.getItem('hydrogen_auto_next') === '1';
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem('hydrogen_queue_v1', JSON.stringify(queueIds)); } catch {}
+  }, [queueIds]);
+
+  useEffect(() => {
+    try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
+  }, [autoNextArticle]);
+
+  const toggleQueueArticle = (id: string) => {
+    setQueueIds((prev) => {
+      if (prev.includes(id)) {
+        showToast('已從待播清單移出');
+        return prev.filter((item) => item !== id);
+      }
+      showToast(`已加入待播清單（第 ${prev.length + 1} 篇）`);
+      return [...prev, id];
+    });
+  };
+
   const toggleStarArticle = (id: string) => {
     setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isStarred: !a.isStarred } : a)));
     showToast('已更新收藏狀態');
@@ -2123,6 +2154,34 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 {currentArticle.isStarred ? '已收藏' : '收藏'}
               </button>
               <button
+                onClick={() => toggleQueueArticle(currentArticle.id)}
+                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 ${
+                  queueIds.includes(currentArticle.id)
+                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {queueIds.includes(currentArticle.id)
+                  ? `✓ 待播 #${queueIds.indexOf(currentArticle.id) + 1}`
+                  : '+ 待播'}
+              </button>
+              <button
+                onClick={() => {
+                  setAutoNextArticle((v) => {
+                    const next = !v;
+                    showToast(next ? '🔁 已開啟清單連續播放' : '⏹️ 已關閉連續播放');
+                    return next;
+                  });
+                }}
+                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 ${
+                  autoNextArticle
+                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {autoNextArticle ? `🔁 連播中${queueIds.length > 0 ? ` (${queueIds.length})` : ''}` : '🔁 連播'}
+              </button>
+              <button
                 onClick={() => {
                   const resetSentences = currentArticle.sentences.map((s) => ({
                     ...s,
@@ -2393,6 +2452,18 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                             <Star className={`w-3.5 h-3.5 ${article.isStarred ? 'fill-current' : ''}`} />
                             {article.isStarred ? '已收藏' : '收藏'}
                           </button>
+                          <button
+                            onClick={() => toggleQueueArticle(article.id)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition ${
+                              queueIds.includes(article.id)
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                                : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-emerald-200'
+                            }`}
+                          >
+                            {queueIds.includes(article.id)
+                              ? `✓ 待播 #${queueIds.indexOf(article.id) + 1}`
+                              : '+ 待播'}
+                          </button>
 
                           <button
                             onClick={() => deleteArticle(article.id)}
@@ -2557,6 +2628,8 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 }
+
+
 
 
 
