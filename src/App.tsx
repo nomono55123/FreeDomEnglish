@@ -509,6 +509,37 @@ export default function App() {
     }
   };
 
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('hydrogen_queue_v1');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [autoNextArticle, setAutoNextArticle] = useState<boolean>(() => {
+    return localStorage.getItem('hydrogen_auto_next') === '1';
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem('hydrogen_queue_v1', JSON.stringify(queueIds)); } catch {}
+  }, [queueIds]);
+
+  useEffect(() => {
+    try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
+  }, [autoNextArticle]);
+
+  const toggleQueueArticle = (id: string) => {
+    setQueueIds((prev) => {
+      if (prev.includes(id)) {
+        showToast('已從待播清單移出');
+        return prev.filter((item) => item !== id);
+      }
+      showToast(`已加入待播清單（第 ${prev.length + 1} 篇）`);
+      return [...prev, id];
+    });
+  };
+
   const speakText = (text: string, lang: 'en-US' | 'zh-TW', sessionId: number): Promise<void> => {
     return new Promise((resolve) => {
       if (!text.trim() || playSessionRef.current !== sessionId) {
@@ -588,7 +619,7 @@ export default function App() {
     return () => {
       window.speechSynthesis.cancel();
     };
-  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping]);
+  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -667,36 +698,43 @@ export default function App() {
     });
   };
 
-  const [queueIds, setQueueIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('hydrogen_queue_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [autoNextArticle, setAutoNextArticle] = useState<boolean>(() => {
-    return localStorage.getItem('hydrogen_auto_next') === '1';
-  });
+  const [pocketMode, setPocketMode] = useState(false);
+  const wakeLockRef = useRef<any>(null);
 
   useEffect(() => {
-    try { localStorage.setItem('hydrogen_queue_v1', JSON.stringify(queueIds)); } catch {}
-  }, [queueIds]);
-
-  useEffect(() => {
-    try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
-  }, [autoNextArticle]);
-
-  const toggleQueueArticle = (id: string) => {
-    setQueueIds((prev) => {
-      if (prev.includes(id)) {
-        showToast('已從待播清單移出');
-        return prev.filter((item) => item !== id);
+    let active = true;
+    const requestWakeLock = async () => {
+      if (!pocketMode) {
+        if (wakeLockRef.current) {
+          try { await wakeLockRef.current.release(); } catch {}
+          wakeLockRef.current = null;
+        }
+        return;
       }
-      showToast(`已加入待播清單（第 ${prev.length + 1} 篇）`);
-      return [...prev, id];
-    });
-  };
+      try {
+        if ('wakeLock' in navigator && active) {
+          wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        }
+      } catch {}
+    };
+
+    requestWakeLock();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && pocketMode) {
+        requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (wakeLockRef.current) {
+        try { wakeLockRef.current.release(); } catch {}
+        wakeLockRef.current = null;
+      }
+    };
+  }, [pocketMode]);
 
   const toggleStarArticle = (id: string) => {
     setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isStarred: !a.isStarred } : a)));
@@ -1762,6 +1800,32 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   >
                     <Volume2 className="w-4 h-4" />
                   </button>
+                <button
+                  onClick={() => setLibraryFilter('queue')}
+                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition whitespace-nowrap ${
+                    libraryFilter === 'queue'
+                      ? 'border-emerald-400 text-emerald-300'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})
+                </button>
+                <button
+                  onClick={() => {
+                    setAutoNextArticle((v) => {
+                      const next = !v;
+                      showToast(next ? '🔁 已開啟播完自動連播下一篇' : '⏹️ 已關閉自動連播');
+                      return next;
+                    });
+                  }}
+                  className={`ml-auto px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
+                    autoNextArticle
+                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                      : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
+                </button>
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">{selectedWord.phonetic}</p>
               </div>
@@ -2069,6 +2133,17 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 <span className="max-w-[60px] truncate">{authSession.username}</span>
                 <span className="text-amber-400">切換</span>
               </button>
+              <button
+                onClick={() => {
+                  setPocketMode(true);
+                  if (!isPlaying) setIsPlaying(true);
+                  showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
+                }}
+                title="純黑省電＋螢幕不休眠＋防誤觸"
+                className="px-3.5 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-1.5 transition shrink-0"
+              >
+                🌙 口袋
+              </button>
             </div>
             <div className="hidden md:flex items-center gap-2 min-w-0">
               <span className="text-sm font-medium text-white truncate">{currentArticle.title}</span>
@@ -2158,34 +2233,6 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               >
                 <Star className="w-3 h-3 fill-current" />
                 {currentArticle.isStarred ? '已收藏' : '收藏'}
-              </button>
-              <button
-                onClick={() => toggleQueueArticle(currentArticle.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  queueIds.includes(currentArticle.id)
-                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {queueIds.includes(currentArticle.id)
-                  ? `✓ 待播 #${queueIds.indexOf(currentArticle.id) + 1}`
-                  : '+ 待播'}
-              </button>
-              <button
-                onClick={() => {
-                  setAutoNextArticle((v) => {
-                    const next = !v;
-                    showToast(next ? '🔁 已開啟清單連續播放' : '⏹️ 已關閉連續播放');
-                    return next;
-                  });
-                }}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  autoNextArticle
-                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {autoNextArticle ? `🔁 連播中${queueIds.length > 0 ? ` (${queueIds.length})` : ''}` : '🔁 連播'}
               </button>
               <button
                 onClick={() => {
@@ -2633,9 +2680,49 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
           );
         })}
       </nav>
-    </div>
+
+      {pocketMode && (
+        <div
+          onDoubleClick={() => {
+            setPocketMode(false);
+            showToast('☀️ 已退出省電防誤觸模式');
+          }}
+          className="fixed inset-0 z-[9999] bg-black text-zinc-500 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
+        >
+          <div className="text-xs tracking-widest uppercase text-zinc-700">
+            OLED 省電防誤觸模式 · 螢幕保持常亮
+          </div>
+
+          <div className="text-center max-w-sm space-y-3 pointer-events-none">
+            <p className="text-sm font-medium text-zinc-400 line-clamp-2">
+              {currentArticle.title}
+            </p>
+            <p className="text-xs text-zinc-600">
+              第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · {isPlaying ? '▶ 朗讀中' : '⏸ 已暫停'}
+            </p>
+          </div>
+
+          <div className="flex flex-col items-center gap-4">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsPlaying((p) => !p);
+              }}
+              className="px-6 py-2.5 rounded-full border border-zinc-800 text-zinc-400 text-xs active:bg-zinc-900"
+            >
+              {isPlaying ? '暫停朗讀' : '繼續朗讀'}
+            </button>
+            <p className="text-xs text-zinc-600">
+              雙擊畫面任意處即可退出省電模式
+            </p>
+          </div>
+        </div>
+      )}    </div>
   );
 }
+
+
+
 
 
 
