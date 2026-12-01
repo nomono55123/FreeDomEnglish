@@ -429,8 +429,19 @@ export default function App() {
           return mergedList;
         });
 
-        if (Array.isArray(serverData.vocabList) && serverData.vocabList.length > 0) {
-          setVocabList(serverData.vocabList);
+        if (Array.isArray(serverData.vocabList)) {
+          setVocabList((prev) => {
+            const seen = new Set<string>();
+            const merged: VocabItem[] = [];
+            for (const item of [...prev, ...serverData.vocabList]) {
+              const key = item.word.trim().toLowerCase();
+              if (key && !seen.has(key)) {
+                seen.add(key);
+                merged.push({ ...item, word: key });
+              }
+            }
+            return merged;
+          });
         }
         if (Array.isArray(serverData.capturedIds)) {
           setCapturedIds(serverData.capturedIds);
@@ -621,6 +632,7 @@ export default function App() {
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
+          try { window.speechSynthesis.cancel(); } catch {}
           setCurrentIndex(0);
           setCurrentArticleId(nextId);
           showToast('⏭️ 自動連播下一篇...');
@@ -963,24 +975,32 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
   const addSelectedToVocab = () => {
     if (!selectedWord) return;
-    if (vocabList.some((v) => v.word === selectedWord.word)) {
+    const cleanWord = selectedWord.word.replace(/[^a-zA-Z-]/g, '').toLowerCase() || selectedWord.word.trim().toLowerCase();
+    if (vocabList.some((v) => v.word.toLowerCase() === cleanWord)) {
       showToast('此單字已在生字庫中');
       setSelectedWord(null);
       return;
     }
-    setVocabList((prev) => [
-      {
-        id: `v-${Date.now()}`,
-        word: selectedWord.word,
-        phonetic: selectedWord.phonetic,
-        meaning: selectedWord.meaning,
-        sentenceEn: selectedWord.sentenceEn,
-        sentenceZh: selectedWord.sentenceZh,
-        seenCount: 1,
-      },
-      ...prev,
-    ]);
-    showToast(`已加入生字：${selectedWord.word}`);
+    const newItem: VocabItem = {
+      id: `v-${Date.now()}`,
+      word: cleanWord,
+      phonetic: selectedWord.phonetic,
+      meaning: selectedWord.meaning,
+      sentenceEn: selectedWord.sentenceEn,
+      sentenceZh: selectedWord.sentenceZh,
+      seenCount: 1,
+    };
+    const nextVocab = [newItem, ...vocabList];
+    setVocabList(nextVocab);
+    try { localStorage.setItem('hydrogen_vocab', JSON.stringify(nextVocab)); } catch {}
+    pushStateToServer({
+      articles,
+      vocabList: nextVocab,
+      capturedIds,
+      userNotes,
+      geminiKey,
+    });
+    showToast(`✅ 已加入並同步生字：${cleanWord}`);
     setSelectedWord(null);
   };
 
@@ -2804,6 +2824,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
