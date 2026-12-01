@@ -117,10 +117,9 @@ const RSS_FEEDS: FeedSource[] = [
 const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
 
 const CANDIDATE_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.8-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.5-flash',
-  'gemini-3.0-flash',
 ];
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
@@ -933,7 +932,7 @@ export default function App() {
       const listData = await listRes.json();
       const flashModels = (listData.models || [])
         .map((m: any) => m.name?.replace(/^models\//, ''))
-        .filter((n: string) => /flash/i.test(n) && !/embedding|imagen|veo|tts|audio|robotics|computer-use/i.test(n))
+        .filter((n: string) => /flash-lite|3\.5-flash/i.test(n) && !/3\.8|embedding|imagen|veo|tts|audio|robotics|computer-use/i.test(n))
         .sort((a: string, b: string) => b.localeCompare(a));
 
       const hasValidZh = sentenceZh && !sentenceZh.startsWith('⏳') && !sentenceZh.startsWith('❌');
