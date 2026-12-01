@@ -531,6 +531,17 @@ export default function App() {
 
   const queueIdsRef = useRef<string[]>(queueIds);
   const autoNextRef = useRef<boolean>(autoNextArticle);
+  const pendingAutoPlayRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (pendingAutoPlayRef.current) {
+      pendingAutoPlayRef.current = false;
+      const timer = setTimeout(() => {
+        setIsPlaying(true);
+      }, 350);
+      return () => clearTimeout(timer);
+    }
+  }, [currentArticleId]);
   useEffect(() => { queueIdsRef.current = queueIds; }, [queueIds]);
   useEffect(() => { autoNextRef.current = autoNextArticle; }, [autoNextArticle]);
 
@@ -2789,6 +2800,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       )}    </div>
   );
 }
+
 
 
 
