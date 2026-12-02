@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { syncPayloadKey } from './lib/syncDedupe';
+import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import {
   Play,
   Pause,
@@ -390,7 +390,7 @@ export default function App() {
     if (!authSession || authSession.isGuest) return;
     const savedDeleteTs = Number(localStorage.getItem('hydrogen_last_deleted_at') || '0');
     const body = { ...payload, lastDeletedAt: savedDeleteTs };
-    const key = syncPayloadKey(body);
+    const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
     if (key === lastPushedKeyRef.current) return;
     lastPushedKeyRef.current = key;
     const clearKey = () => {
@@ -401,8 +401,9 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, updatedAt: Date.now() }),
     })
-      .then((res) => {
-        if (!res.ok) clearKey();
+      .then(async (res) => {
+        const resBody: unknown = await res.json().catch(() => null);
+        if (!isPushAccepted(res.ok, resBody)) clearKey();
       })
       .catch(clearKey);
   };

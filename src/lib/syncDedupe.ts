@@ -7,3 +7,15 @@ export function syncPayloadKey(payload: Record<string, unknown>): string {
   for (const k of Object.keys(rest).sort()) sorted[k] = rest[k];
   return JSON.stringify(sorted);
 }
+
+// 推送過的 key 要綁帳號：同一分頁換帳號時，相同內容不能被當成「沒變」。
+export function pushedKeyFor(username: string, payloadKey: string): string {
+  return JSON.stringify([username, payloadKey]);
+}
+
+// Worker 在 KV 寫入失敗時回 200 加 localOnly，不算送出成功。
+export function isPushAccepted(ok: boolean, body: unknown): boolean {
+  if (!ok) return false;
+  if (typeof body !== 'object' || body === null) return false;
+  return (body as { localOnly?: unknown }).localOnly !== true;
+}
