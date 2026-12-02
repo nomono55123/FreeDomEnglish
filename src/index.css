@@ -58,9 +58,5 @@
 html, body {
   background-color: #0c0c0e !important;
   color-scheme: dark;
-}
-
-body {
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+  overscroll-behavior: none;
 }

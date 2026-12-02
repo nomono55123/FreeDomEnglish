@@ -1615,7 +1615,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
   if (!authSession) {
     return (
-      <div className="min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-5 selection:bg-amber-400/30">
+      <div className="min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1.25rem+env(safe-area-inset-bottom))] selection:bg-amber-400/30">
         <div className="w-full max-w-md bg-zinc-900/90 border border-zinc-800/90 rounded-3xl p-7 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xl font-bold mb-1">
@@ -1877,7 +1877,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
   });
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
+    <div className="h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
       {toastMsg && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-zinc-800/95 border border-amber-400/30 text-amber-200 text-xs px-4 py-2 rounded-full shadow-xl backdrop-blur">
           {toastMsg}
@@ -2260,7 +2260,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       </aside>
 
       {/* 中央主工作區 */}
-      <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden pb-16 md:pb-0">
+      <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         <header className="px-5 py-3 border-b border-zinc-900 flex flex-col gap-2.5 shrink-0 bg-zinc-950 z-10">
           <div className="flex items-center justify-between gap-2">
             <div className="md:hidden flex items-center gap-2">
@@ -2779,10 +2779,10 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                     audioQuizIndex === idx ? 'border-amber-300' : 'border-zinc-800'
                   }`}
                 >
-                  <div className="flex items-start justify-between">
-                    <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-lg font-bold text-white">{v.word}</span>
+                        <span className="text-lg font-bold text-white break-words">{v.word}</span>
                         <button
                           onClick={() => speakText(v.word, 'en-US', playSessionRef.current)}
                           className="p-1 rounded-full bg-amber-400/20 text-amber-300"
@@ -2791,9 +2791,9 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                         </button>
                       </div>
                       <p className="text-xs text-zinc-500">{v.phonetic}</p>
+                      <p className="text-sm text-amber-200 font-medium break-words">{v.meaning}</p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-sm text-amber-200 font-medium">{v.meaning}</span>
+                    <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
                       <button
                         onClick={() => removeFromVocab(v.id, v.word)}
                         title="從生字庫移出"
@@ -2833,7 +2833,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       </aside>
 
       {/* 手機版底部四分頁導覽列 */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 py-2 flex justify-around items-center z-40">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
         {[
           { id: 'player', label: '首頁', icon: Home },
           { id: 'library', label: '書庫', icon: BookOpen },
