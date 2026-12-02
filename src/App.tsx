@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
+import { GEMINI_MODELS } from './lib/geminiModels';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
 import {
   Play,
@@ -117,12 +118,6 @@ const RSS_FEEDS: FeedSource[] = [
   },
 ];
 const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
-
-const CANDIDATE_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash',
-];
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
 const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = false): DifficultyLevel => {
@@ -945,18 +940,6 @@ export default function App() {
     if (!cleanKey) return;
 
     try {
-      const listRes = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
-        {},
-        5000
-      );
-      if (!listRes.ok) return;
-      const listData = await listRes.json();
-      const flashModels = (listData.models || [])
-        .map((m: any) => m.name?.replace(/^models\//, ''))
-        .filter((n: string) => /flash-lite|3\.5-flash/i.test(n) && !/3\.8|embedding|imagen|veo|tts|audio|robotics|computer-use/i.test(n))
-        .sort((a: string, b: string) => b.localeCompare(a));
-
       const hasValidZh = sentenceZh && !sentenceZh.startsWith('⏳') && !sentenceZh.startsWith('❌');
       const prompt = `請分析英文單字 "${clean}" 在這句話中的真實語境含意。
 英文原句：${sentenceEn}
@@ -968,7 +951,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   "meaning": "【本句語境】符合整句語意的精準中文意思（若與字面本義不同，請括號補充本義，例如：劇變、大擺盪（本義：振盪））"
 }`;
 
-      for (const model of flashModels) {
+      for (const model of GEMINI_MODELS) {
         try {
           const aiRes = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -1095,13 +1078,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       return;
     }
 
-    const flashModels = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.6-flash',
-      'gemini-3-flash',
-      'gemini-4-hydrogen',
-    ];
-
     showToast('✨ AI 正在逐段直譯與在地化潤飾...');
 
     const CHUNK_SIZE = 15;
@@ -1125,7 +1101,7 @@ ${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出繁體中�
 ${chunkEn}`;
 
       let chunkSuccess = false;
-      for (const model of flashModels) {
+      for (const model of GEMINI_MODELS) {
         try {
           const aiRes = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -1213,7 +1189,7 @@ ${chunkEn}`;
 
     if (cleanKey && shouldSimplify) {
       const prompt = `請將以下英文文章改寫為 Easy 等級（約 2500-3500 單字等級、句型清晰易懂）、自然流暢且保留故事趣味的英文版本，並逐句切分翻譯。回傳純 JSON：{"title":"台灣繁中標題","titleEn":"英文標題","summary":"一句話核心","keywords":["詞1","詞2"],"sentences":[{"en":"英文","zh":"台灣繁中"}]}\n內容：\n${rawEnglishContent}`;
-      for (const model of CANDIDATE_MODELS) {
+      for (const model of GEMINI_MODELS) {
         try {
           const res = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
