@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import { GEMINI_MODELS } from './lib/geminiModels';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
+import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
 import {
   Play,
   Pause,
@@ -255,6 +256,8 @@ export default function App() {
     meaning: string;
     sentenceEn: string;
     sentenceZh: string;
+    start: number;
+    end: number;
   } | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showFeedModal, setShowFeedModal] = useState(false);
@@ -865,8 +868,8 @@ export default function App() {
     showToast('🗑️ 已刪除文章並同步至所有裝置');
   };
 
-  const handleWordClick = async (rawWord: string, sentenceEn: string, sentenceZh: string) => {
-    const clean = rawWord.replace(/[^a-zA-Z-]/g, '').toLowerCase();
+  const handleWordClick = async (sentenceEn: string, sentenceZh: string, start: number, end: number) => {
+    const clean = buildPhrase(tokenizeSentence(sentenceEn), start, end);
     if (!clean) return;
 
     const cacheKey = 'hydrogen_context_word_cache_v2';
@@ -883,6 +886,8 @@ export default function App() {
       meaning: cached?.meaning || (fallbackDict ? `${fallbackDict.meaning}（語境對齊中...）` : '⚡ 正在對齊本句語境詞義...'),
       sentenceEn,
       sentenceZh,
+      start,
+      end,
     });
 
     if (cached) return;
@@ -923,7 +928,7 @@ export default function App() {
 
       if (baseMeaning) {
         setSelectedWord((prev) =>
-          prev && prev.word === clean
+          prev && prev.word === clean && prev.sentenceEn === sentenceEn
             ? {
                 ...prev,
                 phonetic: basePhonetic || '/.../',
@@ -941,7 +946,7 @@ export default function App() {
 
     try {
       const hasValidZh = sentenceZh && !sentenceZh.startsWith('⏳') && !sentenceZh.startsWith('❌');
-      const prompt = `請分析英文單字 "${clean}" 在這句話中的真實語境含意。
+      const prompt = `請分析${clean.includes(' ') ? '英文片語' : '英文單字'} "${clean}" 在這句話中的真實語境含意。
 英文原句：${sentenceEn}
 ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
@@ -980,7 +985,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               contextCache[contextId] = aligned;
               localStorage.setItem(cacheKey, JSON.stringify(contextCache));
               setSelectedWord((prev) =>
-                prev && prev.word === clean ? { ...prev, ...aligned } : prev
+                prev && prev.word === clean && prev.sentenceEn === sentenceEn ? { ...prev, ...aligned } : prev
               );
               return;
             }
@@ -992,7 +997,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
       if (baseMeaning) {
         setSelectedWord((prev) =>
-          prev && prev.word === clean
+          prev && prev.word === clean && prev.sentenceEn === sentenceEn
             ? { ...prev, phonetic: basePhonetic || '/.../', meaning: baseMeaning }
             : prev
         );
@@ -1004,7 +1009,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
   const addSelectedToVocab = () => {
     if (!selectedWord) return;
-    const cleanWord = selectedWord.word.replace(/[^a-zA-Z-]/g, '').toLowerCase() || selectedWord.word.trim().toLowerCase();
+    const cleanWord = normalizeVocabWord(selectedWord.word) || selectedWord.word.trim().toLowerCase();
     if (vocabList.some((v) => v.word.toLowerCase() === cleanWord)) {
       showToast('此單字已在生字庫中');
       setSelectedWord(null);
@@ -1722,15 +1727,15 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                     isActive ? 'text-xl md:text-2xl text-white' : 'text-base text-zinc-400'
                   }`}
                 >
-                  {s.en.split(' ').map((word, wIdx) => {
-                    const cleanLower = word.replace(/[^a-zA-Z-]/g, '').toLowerCase();
+                  {tokenizeSentence(s.en).map((word, wIdx) => {
+                    const cleanLower = cleanToken(word);
                     const isKnownVocab = vocabList.some((v) => v.word === cleanLower);
                     return (
                       <span
                         key={wIdx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleWordClick(word, s.en, cleanZhPrefix(s.zh));
+                          handleWordClick(s.en, cleanZhPrefix(s.zh), wIdx, wIdx);
                         }}
                         className={`hover:text-amber-300 hover:underline decoration-amber-400/60 underline-offset-4 mr-1.5 inline-block ${
                           isKnownVocab ? 'bg-amber-400/15 text-amber-200 px-1 rounded' : ''
@@ -1898,6 +1903,30 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {(() => {
+              const tokens = tokenizeSentence(selectedWord.sentenceEn);
+              const prevR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'prev');
+              const nextR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'next');
+              const btn = 'flex-1 py-1.5 rounded-full border border-zinc-700 text-zinc-300 text-xs disabled:opacity-30';
+              return (
+                <div className="flex gap-2">
+                  <button
+                    disabled={!prevR}
+                    onClick={() => prevR && handleWordClick(selectedWord.sentenceEn, selectedWord.sentenceZh, prevR.start, prevR.end)}
+                    className={btn}
+                  >
+                    ← 加前一個字
+                  </button>
+                  <button
+                    disabled={!nextR}
+                    onClick={() => nextR && handleWordClick(selectedWord.sentenceEn, selectedWord.sentenceZh, nextR.start, nextR.end)}
+                    className={btn}
+                  >
+                    加後一個字 →
+                  </button>
+                </div>
+              );
+            })()}
             <p className="text-base text-amber-200">{selectedWord.meaning}</p>
             <div className="bg-zinc-950 rounded-xl p-3 text-xs space-y-1">
               <p className="text-zinc-300">{selectedWord.sentenceEn}</p>
