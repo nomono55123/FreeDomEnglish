@@ -145,6 +145,13 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     if (request.method === 'POST') {
       try {
         const incoming = await request.json();
+        const strip = (d: any) => {
+          const { updatedAt: _u, ...rest } = d || {};
+          return JSON.stringify(rest);
+        };
+        if (record.data && strip(record.data) === strip(incoming)) {
+          return jsonRes({ ok: true, unchanged: true });
+        }
         record.data = incoming;
         await env.HYDROGEN_KV.put(kvKey, JSON.stringify(record));
         return jsonRes({ ok: true });
