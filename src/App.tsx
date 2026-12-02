@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import {
   Play,
   Pause,
@@ -189,6 +190,9 @@ const difficultyBadgeClass = (level: DifficultyLevel) => {
   return 'bg-amber-400/15 text-amber-300 border-amber-400/30';
 };
 
+const SYNC_POLL_INTERVAL_MS = 30_000;
+const PULL_THROTTLE_MS = 5_000;
+
 export default function App() {
   const [articles, setArticles] = useState<Article[]>(() => {
     const saved = localStorage.getItem('hydrogen_articles');
@@ -282,6 +286,8 @@ export default function App() {
   const longPressTriggeredRef = useRef<boolean>(false);
   const activeSentenceRef = useRef<HTMLDivElement | null>(null);
   const isHydratedRef = useRef(false);
+  const lastPushedKeyRef = useRef<string | null>(null);
+  const lastPullAtRef = useRef(0);
 
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
   const currentSentence = currentArticle.sentences[currentIndex] || currentArticle.sentences[0];
@@ -383,20 +389,33 @@ export default function App() {
   }) => {
     if (!authSession || authSession.isGuest) return;
     const savedDeleteTs = Number(localStorage.getItem('hydrogen_last_deleted_at') || '0');
+    const body = { ...payload, lastDeletedAt: savedDeleteTs };
+    const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
+    if (key === lastPushedKeyRef.current) return;
+    lastPushedKeyRef.current = key;
+    const clearKey = () => {
+      if (lastPushedKeyRef.current === key) lastPushedKeyRef.current = null;
+    };
     fetch(`/api/sync?user=${encodeURIComponent(authSession.username)}&token=${encodeURIComponent(authSession.token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        lastDeletedAt: savedDeleteTs,
-        updatedAt: Date.now(),
-      }),
-    }).catch(() => {});
+      body: JSON.stringify({ ...body, updatedAt: Date.now() }),
+    })
+      .then(async (res) => {
+        const resBody: unknown = await res.json().catch(() => null);
+        if (!isPushAccepted(res.ok, resBody)) clearKey();
+      })
+      .catch(clearKey);
   };
 
   const pullAndMergeFromServer = async (pushBackIfNeeded = false) => {
     try {
       if (!authSession || authSession.isGuest) return;
+      if (!pushBackIfNeeded) {
+        const now = Date.now();
+        if (now - lastPullAtRef.current < PULL_THROTTLE_MS) return;
+        lastPullAtRef.current = now;
+      }
       const res = await fetch(
         `/api/sync?user=${encodeURIComponent(authSession.username)}&token=${encodeURIComponent(authSession.token)}&t=${Date.now()}`
       );
@@ -499,14 +518,20 @@ export default function App() {
   }, [authSession?.username]);
 
   useEffect(() => {
+    const pullThrottled = () => pullAndMergeFromServer(false);
     const interval = setInterval(() => {
-      pullAndMergeFromServer(false);
-    }, 2500);
-    const onFocus = () => pullAndMergeFromServer(false);
-    window.addEventListener('focus', onFocus);
+      if (document.visibilityState !== 'visible') return;
+      pullThrottled();
+    }, SYNC_POLL_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') pullThrottled();
+    };
+    window.addEventListener('focus', pullThrottled);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', pullThrottled);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authSession?.username, geminiKey]);
 
@@ -829,21 +854,7 @@ export default function App() {
       setCurrentIndex(0);
     }
 
-    if (authSession && !authSession.isGuest) {
-      fetch(`/api/sync?user=${encodeURIComponent(authSession.username)}&token=${encodeURIComponent(authSession.token)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          articles: remaining,
-          vocabList,
-          capturedIds,
-          userNotes,
-          geminiKey,
-          lastDeletedAt: deleteTs,
-          updatedAt: deleteTs,
-        }),
-      }).catch(() => {});
-    }
+    pushStateToServer({ articles: remaining, vocabList, capturedIds, userNotes, geminiKey });
 
     showToast('🗑️ 已刪除文章並同步至所有裝置');
   };
