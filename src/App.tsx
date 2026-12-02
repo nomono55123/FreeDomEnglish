@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
+import { GEMINI_MODELS } from './lib/geminiModels';
+import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
+import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
+import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
 import {
   Play,
   Pause,
@@ -39,7 +43,7 @@ type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
 type TabType = 'player' | 'library' | 'vocab' | 'notes';
 type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
-type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事';
+type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事' | '簡易英文';
 
 interface FeedSource {
   name: string;
@@ -114,14 +118,27 @@ const RSS_FEEDS: FeedSource[] = [
     topic: '國際時事',
     hintLevel: 'Med',
   },
+  // 🌱 簡易英文
+  {
+    name: 'VOA Learning English（美國之音慢速簡易英文）',
+    url: 'https://learningenglish.voanews.com/api/',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
+  {
+    name: 'Breaking News English（分級時事英文）',
+    url: 'https://breakingnewsenglish.com/rss.xml',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
+  {
+    name: 'News in Levels（分級新聞，僅 Level 1）',
+    url: 'https://www.newsinlevels.com/feed/',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
 ];
-const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
-
-const CANDIDATE_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash',
-];
+const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事', '簡易英文'];
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
 const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = false): DifficultyLevel => {
@@ -150,6 +167,7 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
 // 依文章內容與來源推斷四大興趣主題標籤
 const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): TopicCategory => {
   if (fallbackTopic) return fallbackTopic;
+  if (isEasyEnglishSource(art.sourceUrl)) return '簡易英文';
   const rawText = `${art.title || ''} ${art.sourceUrl || ''}`.toLowerCase();
   if (/aljazeera|ukraine|russia|oil|crude|opec|global market|geopolitic|nato|tariff|gaza|israel|iran|world economy/.test(rawText)) {
     return '國際時事';
@@ -259,6 +277,8 @@ export default function App() {
     meaning: string;
     sentenceEn: string;
     sentenceZh: string;
+    start: number;
+    end: number;
   } | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showFeedModal, setShowFeedModal] = useState(false);
@@ -282,6 +302,7 @@ export default function App() {
 
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const pendingTitleAnnounceRef = useRef<string | null>(null);
   const prevBtnTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
   const activeSentenceRef = useRef<HTMLDivElement | null>(null);
@@ -654,6 +675,14 @@ export default function App() {
     }
 
     const runSequence = async () => {
+      const announceTitle = shouldAnnounceTitle(pendingTitleAnnounceRef.current, currentArticle.id, currentIndex);
+      pendingTitleAnnounceRef.current = null;
+      if (announceTitle) {
+        await speakText(nextArticleAnnouncement(currentArticle.titleEn, currentArticle.title), 'en-US', sessionId);
+        await waitMs(1000, sessionId);
+        if (playSessionRef.current !== sessionId) return;
+      }
+
       if (audioMode === 'en_only') {
         await speakText(sentence.en, 'en-US', sessionId);
       } else if (audioMode === 'en_zh') {
@@ -683,6 +712,7 @@ export default function App() {
         if (nextId && nextId !== currentArticle.id) {
           try { window.speechSynthesis.cancel(); } catch {}
           setCurrentIndex(0);
+          pendingTitleAnnounceRef.current = nextId;
           setCurrentArticleId(nextId);
           showToast('⏭️ 自動連播下一篇...');
         } else {
@@ -859,8 +889,8 @@ export default function App() {
     showToast('🗑️ 已刪除文章並同步至所有裝置');
   };
 
-  const handleWordClick = async (rawWord: string, sentenceEn: string, sentenceZh: string) => {
-    const clean = rawWord.replace(/[^a-zA-Z-]/g, '').toLowerCase();
+  const handleWordClick = async (sentenceEn: string, sentenceZh: string, start: number, end: number) => {
+    const clean = buildPhrase(tokenizeSentence(sentenceEn), start, end);
     if (!clean) return;
 
     const cacheKey = 'hydrogen_context_word_cache_v2';
@@ -877,6 +907,8 @@ export default function App() {
       meaning: cached?.meaning || (fallbackDict ? `${fallbackDict.meaning}（語境對齊中...）` : '⚡ 正在對齊本句語境詞義...'),
       sentenceEn,
       sentenceZh,
+      start,
+      end,
     });
 
     if (cached) return;
@@ -917,7 +949,7 @@ export default function App() {
 
       if (baseMeaning) {
         setSelectedWord((prev) =>
-          prev && prev.word === clean
+          prev && prev.word === clean && prev.sentenceEn === sentenceEn
             ? {
                 ...prev,
                 phonetic: basePhonetic || '/.../',
@@ -934,20 +966,8 @@ export default function App() {
     if (!cleanKey) return;
 
     try {
-      const listRes = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
-        {},
-        5000
-      );
-      if (!listRes.ok) return;
-      const listData = await listRes.json();
-      const flashModels = (listData.models || [])
-        .map((m: any) => m.name?.replace(/^models\//, ''))
-        .filter((n: string) => /flash-lite|3\.5-flash/i.test(n) && !/3\.8|embedding|imagen|veo|tts|audio|robotics|computer-use/i.test(n))
-        .sort((a: string, b: string) => b.localeCompare(a));
-
       const hasValidZh = sentenceZh && !sentenceZh.startsWith('⏳') && !sentenceZh.startsWith('❌');
-      const prompt = `請分析英文單字 "${clean}" 在這句話中的真實語境含意。
+      const prompt = `請分析${clean.includes(' ') ? '英文片語' : '英文單字'} "${clean}" 在這句話中的真實語境含意。
 英文原句：${sentenceEn}
 ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
@@ -957,7 +977,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   "meaning": "【本句語境】符合整句語意的精準中文意思（若與字面本義不同，請括號補充本義，例如：劇變、大擺盪（本義：振盪））"
 }`;
 
-      for (const model of flashModels) {
+      for (const model of GEMINI_MODELS) {
         try {
           const aiRes = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -986,7 +1006,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               contextCache[contextId] = aligned;
               localStorage.setItem(cacheKey, JSON.stringify(contextCache));
               setSelectedWord((prev) =>
-                prev && prev.word === clean ? { ...prev, ...aligned } : prev
+                prev && prev.word === clean && prev.sentenceEn === sentenceEn ? { ...prev, ...aligned } : prev
               );
               return;
             }
@@ -998,7 +1018,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
       if (baseMeaning) {
         setSelectedWord((prev) =>
-          prev && prev.word === clean
+          prev && prev.word === clean && prev.sentenceEn === sentenceEn
             ? { ...prev, phonetic: basePhonetic || '/.../', meaning: baseMeaning }
             : prev
         );
@@ -1010,7 +1030,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
   const addSelectedToVocab = () => {
     if (!selectedWord) return;
-    const cleanWord = selectedWord.word.replace(/[^a-zA-Z-]/g, '').toLowerCase() || selectedWord.word.trim().toLowerCase();
+    const cleanWord = normalizeVocabWord(selectedWord.word) || selectedWord.word.trim().toLowerCase();
     if (vocabList.some((v) => v.word.toLowerCase() === cleanWord)) {
       showToast('此單字已在生字庫中');
       setSelectedWord(null);
@@ -1084,13 +1104,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       return;
     }
 
-    const flashModels = [
-      'gemini-3.5-flash-lite',
-      'gemini-3.6-flash',
-      'gemini-3-flash',
-      'gemini-4-hydrogen',
-    ];
-
     showToast('✨ AI 正在逐段直譯與在地化潤飾...');
 
     const CHUNK_SIZE = 15;
@@ -1114,7 +1127,7 @@ ${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出繁體中�
 ${chunkEn}`;
 
       let chunkSuccess = false;
-      for (const model of flashModels) {
+      for (const model of GEMINI_MODELS) {
         try {
           const aiRes = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -1202,7 +1215,7 @@ ${chunkEn}`;
 
     if (cleanKey && shouldSimplify) {
       const prompt = `請將以下英文文章改寫為 Easy 等級（約 2500-3500 單字等級、句型清晰易懂）、自然流暢且保留故事趣味的英文版本，並逐句切分翻譯。回傳純 JSON：{"title":"台灣繁中標題","titleEn":"英文標題","summary":"一句話核心","keywords":["詞1","詞2"],"sentences":[{"en":"英文","zh":"台灣繁中"}]}\n內容：\n${rawEnglishContent}`;
-      for (const model of CANDIDATE_MODELS) {
+      for (const model of GEMINI_MODELS) {
         try {
           const res = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -1285,11 +1298,12 @@ ${chunkEn}`;
       const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
       const data = await res.json();
 
-      if (data.ok && Array.isArray(data.items) && data.items.length > 0) {
-        const textArticles = data.items.filter(
+      const feedItems: any[] = data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
+      if (feedItems.length > 0) {
+        const textArticles = feedItems.filter(
           (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
         );
-        const candidates = textArticles.length > 0 ? textArticles : data.items;
+        const candidates = textArticles.length > 0 ? textArticles : feedItems;
 
         let chosenItem: any = null;
         let fullEnglishText = '';
@@ -1615,7 +1629,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
 
   if (!authSession) {
     return (
-      <div className="min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-5 selection:bg-amber-400/30">
+      <div className="min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1.25rem+env(safe-area-inset-bottom))] selection:bg-amber-400/30">
         <div className="w-full max-w-md bg-zinc-900/90 border border-zinc-800/90 rounded-3xl p-7 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xl font-bold mb-1">
@@ -1735,15 +1749,15 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                     isActive ? 'text-xl md:text-2xl text-white' : 'text-base text-zinc-400'
                   }`}
                 >
-                  {s.en.split(' ').map((word, wIdx) => {
-                    const cleanLower = word.replace(/[^a-zA-Z-]/g, '').toLowerCase();
+                  {tokenizeSentence(s.en).map((word, wIdx) => {
+                    const cleanLower = cleanToken(word);
                     const isKnownVocab = vocabList.some((v) => v.word === cleanLower);
                     return (
                       <span
                         key={wIdx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleWordClick(word, s.en, cleanZhPrefix(s.zh));
+                          handleWordClick(s.en, cleanZhPrefix(s.zh), wIdx, wIdx);
                         }}
                         className={`hover:text-amber-300 hover:underline decoration-amber-400/60 underline-offset-4 mr-1.5 inline-block ${
                           isKnownVocab ? 'bg-amber-400/15 text-amber-200 px-1 rounded' : ''
@@ -1877,7 +1891,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
   });
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
+    <div className="h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
       {toastMsg && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-zinc-800/95 border border-amber-400/30 text-amber-200 text-xs px-4 py-2 rounded-full shadow-xl backdrop-blur">
           {toastMsg}
@@ -1911,6 +1925,30 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {(() => {
+              const tokens = tokenizeSentence(selectedWord.sentenceEn);
+              const prevR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'prev');
+              const nextR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'next');
+              const btn = 'flex-1 py-1.5 rounded-full border border-zinc-700 text-zinc-300 text-xs disabled:opacity-30';
+              return (
+                <div className="flex gap-2">
+                  <button
+                    disabled={!prevR}
+                    onClick={() => prevR && handleWordClick(selectedWord.sentenceEn, selectedWord.sentenceZh, prevR.start, prevR.end)}
+                    className={btn}
+                  >
+                    ← 加前一個字
+                  </button>
+                  <button
+                    disabled={!nextR}
+                    onClick={() => nextR && handleWordClick(selectedWord.sentenceEn, selectedWord.sentenceZh, nextR.start, nextR.end)}
+                    className={btn}
+                  >
+                    加後一個字 →
+                  </button>
+                </div>
+              );
+            })()}
             <p className="text-base text-amber-200">{selectedWord.meaning}</p>
             <div className="bg-zinc-950 rounded-xl p-3 text-xs space-y-1">
               <p className="text-zinc-300">{selectedWord.sentenceEn}</p>
@@ -1946,7 +1984,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </button>
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              依你的五大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
+              依你的六大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2260,7 +2298,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       </aside>
 
       {/* 中央主工作區 */}
-      <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden pb-16 md:pb-0">
+      <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         <header className="px-5 py-3 border-b border-zinc-900 flex flex-col gap-2.5 shrink-0 bg-zinc-950 z-10">
           <div className="flex items-center justify-between gap-2">
             <div className="md:hidden flex items-center gap-2">
@@ -2779,10 +2817,10 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                     audioQuizIndex === idx ? 'border-amber-300' : 'border-zinc-800'
                   }`}
                 >
-                  <div className="flex items-start justify-between">
-                    <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-lg font-bold text-white">{v.word}</span>
+                        <span className="text-lg font-bold text-white break-words">{v.word}</span>
                         <button
                           onClick={() => speakText(v.word, 'en-US', playSessionRef.current)}
                           className="p-1 rounded-full bg-amber-400/20 text-amber-300"
@@ -2791,9 +2829,9 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                         </button>
                       </div>
                       <p className="text-xs text-zinc-500">{v.phonetic}</p>
+                      <p className="text-sm text-amber-200 font-medium break-words">{v.meaning}</p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-sm text-amber-200 font-medium">{v.meaning}</span>
+                    <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
                       <button
                         onClick={() => removeFromVocab(v.id, v.word)}
                         title="從生字庫移出"
@@ -2833,7 +2871,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       </aside>
 
       {/* 手機版底部四分頁導覽列 */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 py-2 flex justify-around items-center z-40">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
         {[
           { id: 'player', label: '首頁', icon: Home },
           { id: 'library', label: '書庫', icon: BookOpen },
