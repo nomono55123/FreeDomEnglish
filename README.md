@@ -20,7 +20,7 @@
    * **新增功能**：在原有四大主題外新增第五欄**「國際時事」**（接入 Al Jazeera World 與 CNBC World Markets）並升級電腦版雙欄選單；同時將難度分級演算法改為以**平均單句單字數**與**長單字比例**即時計算。
 4. **穩定性與成本優化：免費額度撞牆與手機人聲體驗**
    * **觸發原因**：早期模型排序曾優先打每日僅 20 次上限的 `gemini-3.8-flash` 導致 `429` 報錯；手機預設瀏覽器語音機械感較重。
-   * **新增優化**：鎖定高免費額度的 `Flash Lite` 系列模型（500 RPD），並搭配 iOS「朗讀內容」的 `Ava (增強音質)` 語音包，在零額外訂閱成本下達到接近真人發音的聽力體驗。
+   * **新增優化**：優先使用高免費額度的 `Flash Lite` 系列模型（500 RPD，最後備援 `gemini-3.5-flash`），並搭配 iOS「朗讀內容」的 `Ava (增強音質)` 語音包，在零額外訂閱成本下達到接近真人發音的聽力體驗。
 
 ---
 
@@ -31,7 +31,7 @@
 | **前端框架** | React 19.3 + TypeScript + Vite 8 | 單頁應用（SPA），核心業務邏輯集中於 `src/App.tsx` |
 | **樣式與圖示** | Tailwind CSS v4 (`@tailwindcss/vite`) + Lucide React | 響應式雙端排版（手機單欄沉浸播放器 / 電腦三欄精讀工作台） |
 | **語音合成 (TTS)** | Web Speech API (`window.speechSynthesis`) | 零後端成本；預設**純英文 (`en_only`)**、語速 **`0.80x`**（支援 `0.80x / 0.90x / 1.00x / 1.15x` 循環切換） |
-| **AI 引擎 (BYOK)** | Google Gemini REST API (`v1beta`) | 使用者自帶 API Key（存於本機 `localStorage`），優先調用高免費額度模型（500 RPD） |
+| **AI 引擎 (BYOK)** | Google Gemini REST API (`v1beta`) | 使用者自帶 API Key（存於本機 `localStorage`，登入帳號後也會隨同步資料存進 Cloudflare KV 供跨裝置使用），優先調用高免費額度模型（500 RPD） |
 | **詞典查詢** | Free Dictionary API + `/api/translate` | 雙軌平行查詢音標、英文釋義與上下文台灣繁體中文語境翻譯 |
 | **雲端部署與儲存** | Cloudflare Pages + Cloudflare Workers + KV | 前端託管於 Pages，`/api/*` 路由代理至 Workers 處理外媒 RSS 解析、網頁正文抽取與 KV 雲端同步 |
 
@@ -46,13 +46,16 @@
   * `data/mockData.ts`：內建初始示範文章與資料型別定義
   * `App.tsx`：核心主程式（播放器、書庫篩選、生字庫、費曼筆記、API 串接與雲端同步）
   * `index.css`：Tailwind v4 全局樣式與自訂捲軸設定
-  * `main.tsx`：React 掛載入口
+  * `lib/`：純邏輯模組（`geminiModels.ts`、`announce.ts`、`syncDedupe.ts`）
+  * `main.tsx`：React 掛載入口；另負責 Gemini key 讀存、覆寫 `window.fetch`（Gemini 請求限速與 `429` 退避重試、`/api/sync` 夾帶與還原 key、`/api/translate` 先走 Google Apps Script）、攔截「輸出 PDF」按鈕（CDN 載入 html2pdf 直接產生 .pdf）
+* `functions/api/[[route]].ts`：Cloudflare Pages Functions 後端（`/api/*` 全部路由）
+* `tests/`：`node:test` 測試（`npm test`）
 * `index.html`：HTML 進入點（含 `mobile-web-app-capable` meta）
-* `package.json`：依賴與腳本配置（包含本地 Windows 單機版打包指令 `pack:exe`）
+* `package.json`：依賴與腳本配置
 * `vite.config.ts`：Vite 建置設定
 * `README.md`：本技術文件
 
-> **協作注意**：本機開發環境另有 `electron/` 與 `release/` 用於偶爾打包 Windows 免安裝單機版（`npm run pack:exe`），已列入 `.gitignore`，**修改網頁版時請勿將 `vite.config.ts` 設為 `base: './'` 或強制訪客模式**，以免影響 Cloudflare Pages 路由與帳號同步。
+> **協作注意**：**修改網頁版時請勿將 `vite.config.ts` 設為 `base: './'` 或強制訪客模式**，以免影響 Cloudflare Pages 路由與帳號同步。
 
 ---
 
@@ -89,12 +92,12 @@
 
 | 端點 | Method | 參數 / Payload | 用途 |
 | :--- | :--- | :--- | :--- |
-| `/api/auth` | `POST` | `{ username, password, action }` | 帳號登入 / 註冊，回傳 `{ username, token }` |
+| `/api/auth` | `POST` | `{ username, password, initialPayload }` | 帳號登入 / 註冊合一：帳號不存在即以 `initialPayload`（本機資料）建立新帳號並回傳 `{ ok, isNew: true, token, data }`；帳號已存在則比對密碼，正確回傳 `{ ok, isNew: false, token, data }`，錯誤回 `401`；帳號至少 2 字元、密碼至少 3 字元，否則 `400` |
 | `/api/sync` | `GET` | `?user=...&token=...&t=...` | 從 Cloudflare KV 拉取該帳號的最新文章、生字庫、筆記與刪除時間戳 |
 | `/api/sync` | `POST` | `?user=...&token=...` + JSON Body | 將本地變動（`articles`, `vocab`, `captures`, `notes`, `lastDeletedAt`）寫入 KV |
 | `/api/news` | `GET` | `?url=<RSS_URL>` | 代理抓取並解析指定外媒 RSS 清單（回傳最新文章標題與連結列表） |
 | `/api/article` | `GET` | `?url=<ARTICLE_URL>` | 抓取目標新聞網頁 HTML 並抽取乾淨英文正文段落 |
-| `/api/translate` | `POST` | `{ text, context }` | 免 API Key 的基礎翻譯備援端點 |
+| `/api/translate` | `POST` | `{ sentences: string[] }` | 免 API Key 的整篇繁中翻譯端點（Edge 批次翻譯，失敗時逐句改走 Google Translate、MyMemory），回傳 `{ ok: true, translations: string[] }`（與 `sentences` 逐項對應）；`sentences` 為空回 `400` |
 
 ### ② 本機 `localStorage` 鍵值一覽
 * `hydrogen_auth_session`：登入工作階段 `{ username, token, isGuest? }`
@@ -112,7 +115,7 @@
 
 1. **Gemini API 免費額度限制 (`429 Too Many Requests`)**：
    * Google AI Studio 免費版中，`gemini-3.8-flash` 每日上限僅 **20 RPD**，極易觸發 `429`。
-   * 程式碼中的 `CANDIDATE_MODELS` 已鎖定優先使用每日 **500 RPD / 15 RPM** 的 **`gemini-3.5-flash-lite`** 與 **`gemini-3.1-flash-lite`**，並於單字查詞的模型清單過濾中明確排除 `3.8` 系列。擴充 AI 功能時請務必維持此優先順序，並避免在迴圈中無節流併發大量請求。
+   * 程式碼中的 `GEMINI_MODELS`（`src/lib/geminiModels.ts`，三處呼叫共用）依序為 **`gemini-3.5-flash-lite`**、**`gemini-3.1-flash-lite`**（每日 **500 RPD / 15 RPM**）、**`gemini-3.5-flash`**（最後備援）。擴充 AI 功能時請務必維持此優先順序，並避免在迴圈中無節流併發大量請求。
 2. **Cloudflare KV 免費方案寫入上限（1,000 Writes / Day）**：
    * Cloudflare KV 讀取免費額度為 100,000 次/天，但**寫入上限為 1,000 次/天**。
    * 任何自動同步邏輯（`POST /api/sync`）都必須具備「資料無實質變更時不發送寫入請求」的防抖（Debounce）與比對機制，避免背景輪詢耗盡寫入額度。
@@ -124,6 +127,8 @@
 ## 6. 本地開發與部署指南 (Local Dev & Deployment)
 
 * **安裝依賴**：`npm install`
-* **啟動本地開發伺服器**：`npm run dev`（預設 `http://localhost:5173`）
+* **啟動本地開發伺服器**：`npm run dev`（`http://localhost:5174`，`strictPort`，埠被占用時不會自動換埠）
 * **型別檢查與正式打包**：`npm run build`
+* **執行測試**：`npm test`（即 `node --test tests/`）
+* **程式碼檢查**：`npm run lint`
 * **自動部署**：本倉庫已綁定 Cloudflare Pages，凡推送（`git push`）至 `main` 分支，約 30–45 秒內即會自動建置並更新至 `https://hydrogen-mvp.pages.dev`。
