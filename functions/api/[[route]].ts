@@ -1,4 +1,6 @@
-﻿interface Env {
+import { extractArticleParagraphsFromHtml } from '../../src/lib/articleQuality';
+
+interface Env {
   HYDROGEN_KV?: {
     get: (key: string) => Promise<string | null>;
     put: (key: string, value: string) => Promise<void>;
@@ -101,6 +103,8 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
             vocabList: seedData.vocabList || [],
             capturedIds: seedData.capturedIds || [],
             userNotes: seedData.userNotes || {},
+            fetchedHistory: seedData.fetchedHistory || [],
+            quizAnswers: seedData.quizAnswers || {},
             geminiKey: seedData.geminiKey || '',
             lastDeletedAt: seedData.lastDeletedAt || 0,
             updatedAt: Date.now(),
@@ -300,7 +304,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
     if (pathname.startsWith('/api/news')) {
       const blocks = rawText.match(/<(item|entry)\b[\s\S]*?<\/\1>/gi) || [];
       const items = blocks
-        .map((block) => {
+        .map((block, idx) => {
           const titleM = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
           const linkM =
             block.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*\/?>/i) ||
@@ -308,53 +312,36 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
             block.match(/<guid\b[^>]*>(https?:\/\/[^<]+)<\/guid>/i);
           const descM =
             block.match(/<(description|summary|content:encoded|content)\b[^>]*>([\s\S]*?)<\/\1>/i);
+          const dateM =
+            block.match(/<(pubDate|published|updated|dc:date)\b[^>]*>([\s\S]*?)<\/\1>/i);
+          const rawDate = dateM ? decodeEntities(dateM[2]) : '';
+          const parsedTs = rawDate ? Date.parse(rawDate) : NaN;
 
           return {
             title: titleM ? decodeEntities(titleM[1]) : '',
             link: linkM ? decodeEntities(linkM[1]) : '',
             description: descM ? decodeEntities(descM[2]) : '',
+            publishedAt: Number.isFinite(parsedTs) ? parsedTs : undefined,
+            _idx: idx,
           };
         })
-        .filter((it) => it.title && it.link.startsWith('http'));
+        .filter((it) => it.title && it.link.startsWith('http'))
+        .sort((a, b) => {
+          if (a.publishedAt !== undefined && b.publishedAt !== undefined) {
+            return b.publishedAt - a.publishedAt;
+          }
+          if (a.publishedAt !== undefined) return -1;
+          if (b.publishedAt !== undefined) return 1;
+          return a._idx - b._idx;
+        })
+        .map(({ _idx: _omit, ...rest }) => rest);
 
       return jsonRes({ ok: true, items });
     }
 
-    let paragraphs: string[] = [];
-    const jsonLdMatches = rawText.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-    for (const tag of jsonLdMatches) {
-      const bodyMatch = tag.match(/"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-      if (bodyMatch && bodyMatch[1]) {
-        try {
-          const fullBody = JSON.parse(`"${bodyMatch[1]}"`);
-          const splitParas = fullBody
-            .split(/\n+/)
-            .map((p: string) => decodeEntities(p))
-            .filter((p: string) => p.length >= 40);
-          if (splitParas.length >= 2) {
-            paragraphs = splitParas;
-            break;
-          }
-        } catch {
-          // 忽略
-        }
-      }
-    }
+    const paragraphs = extractArticleParagraphsFromHtml(rawText, decodeEntities);
 
-    if (paragraphs.length < 2) {
-      const cleanedHtml = rawText.replace(/<(script|style|nav|header|footer|aside|form|svg|noscript)\b[\s\S]*?<\/\1>/gi, ' ');
-      const pMatches = cleanedHtml.match(/<p\b[^>]*>([\s\S]*?)<\/p>/gi) || [];
-      paragraphs = pMatches
-        .map((p) => decodeEntities(p))
-        .filter(
-          (p) =>
-            p.length >= 45 &&
-            /[.!?]["”']?$/.test(p) &&
-            !/cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i.test(p)
-        );
-    }
-
-    return jsonRes({ ok: true, paragraphs: paragraphs.filter((p) => !/^Additional reporting by\b/i.test(p)) });
+    return jsonRes({ ok: true, paragraphs });
   } catch (err: any) {
     return jsonRes({ ok: false, error: err?.message || 'Fetch error' }, 500);
   }
