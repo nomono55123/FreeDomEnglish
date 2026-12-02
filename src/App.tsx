@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import { GEMINI_MODELS } from './lib/geminiModels';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
+import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
 import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
 import {
   Play,
@@ -42,7 +43,7 @@ type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
 type TabType = 'player' | 'library' | 'vocab' | 'notes';
 type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
-type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事';
+type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事' | '簡易英文';
 
 interface FeedSource {
   name: string;
@@ -117,8 +118,27 @@ const RSS_FEEDS: FeedSource[] = [
     topic: '國際時事',
     hintLevel: 'Med',
   },
+  // 🌱 簡易英文
+  {
+    name: 'VOA Learning English（美國之音慢速簡易英文）',
+    url: 'https://learningenglish.voanews.com/api/',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
+  {
+    name: 'Breaking News English（分級時事英文）',
+    url: 'https://breakingnewsenglish.com/rss.xml',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
+  {
+    name: 'News in Levels（分級新聞，僅 Level 1）',
+    url: 'https://www.newsinlevels.com/feed/',
+    topic: '簡易英文',
+    hintLevel: 'Easy',
+  },
 ];
-const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事'];
+const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事', '簡易英文'];
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
 const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = false): DifficultyLevel => {
@@ -147,6 +167,7 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
 // 依文章內容與來源推斷四大興趣主題標籤
 const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): TopicCategory => {
   if (fallbackTopic) return fallbackTopic;
+  if (isEasyEnglishSource(art.sourceUrl)) return '簡易英文';
   const rawText = `${art.title || ''} ${art.sourceUrl || ''}`.toLowerCase();
   if (/aljazeera|ukraine|russia|oil|crude|opec|global market|geopolitic|nato|tariff|gaza|israel|iran|world economy/.test(rawText)) {
     return '國際時事';
@@ -1277,11 +1298,12 @@ ${chunkEn}`;
       const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
       const data = await res.json();
 
-      if (data.ok && Array.isArray(data.items) && data.items.length > 0) {
-        const textArticles = data.items.filter(
+      const feedItems: any[] = data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
+      if (feedItems.length > 0) {
+        const textArticles = feedItems.filter(
           (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
         );
-        const candidates = textArticles.length > 0 ? textArticles : data.items;
+        const candidates = textArticles.length > 0 ? textArticles : feedItems;
 
         let chosenItem: any = null;
         let fullEnglishText = '';
@@ -1962,7 +1984,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
               </button>
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              依你的五大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
+              依你的六大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
