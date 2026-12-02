@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncPayloadKey } from '../src/lib/syncDedupe.ts';
+import { syncPayloadKey, pushedKeyFor, isPushAccepted } from '../src/lib/syncDedupe.ts';
 
 const base = () => ({
   articles: [{ id: 'a1', title: 'A' }],
@@ -38,3 +38,35 @@ for (const [field, patch] of changes) {
     assert.notEqual(syncPayloadKey(base()), syncPayloadKey({ ...base(), ...patch }));
   });
 }
+
+test('pushedKeyFor: same payload, different user gives different key', () => {
+  const k = syncPayloadKey(base());
+  assert.notEqual(pushedKeyFor('alice', k), pushedKeyFor('bob', k));
+});
+
+test('pushedKeyFor: same user and payload gives the same key', () => {
+  const k = syncPayloadKey(base());
+  assert.equal(pushedKeyFor('alice', k), pushedKeyFor('alice', k));
+});
+
+test('isPushAccepted: res.ok false is rejected', () => {
+  assert.equal(isPushAccepted(false, { ok: true }), false);
+});
+
+test('isPushAccepted: localOnly true is rejected', () => {
+  assert.equal(isPushAccepted(true, { ok: true, localOnly: true }), false);
+});
+
+test('isPushAccepted: null or non-object body is rejected', () => {
+  assert.equal(isPushAccepted(true, null), false);
+  assert.equal(isPushAccepted(true, 'ok'), false);
+  assert.equal(isPushAccepted(true, 1), false);
+});
+
+test('isPushAccepted: { ok: true } is accepted', () => {
+  assert.equal(isPushAccepted(true, { ok: true }), true);
+});
+
+test('isPushAccepted: { ok: true, unchanged: true } is accepted', () => {
+  assert.equal(isPushAccepted(true, { ok: true, unchanged: true }), true);
+});
