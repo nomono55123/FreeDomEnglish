@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
+import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
 import {
   Play,
   Pause,
@@ -282,6 +283,7 @@ export default function App() {
 
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const pendingTitleAnnounceRef = useRef<string | null>(null);
   const prevBtnTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
   const activeSentenceRef = useRef<HTMLDivElement | null>(null);
@@ -654,6 +656,14 @@ export default function App() {
     }
 
     const runSequence = async () => {
+      const announceTitle = shouldAnnounceTitle(pendingTitleAnnounceRef.current, currentArticle.id, currentIndex);
+      pendingTitleAnnounceRef.current = null;
+      if (announceTitle) {
+        await speakText(nextArticleAnnouncement(currentArticle.titleEn, currentArticle.title), 'en-US', sessionId);
+        await waitMs(1000, sessionId);
+        if (playSessionRef.current !== sessionId) return;
+      }
+
       if (audioMode === 'en_only') {
         await speakText(sentence.en, 'en-US', sessionId);
       } else if (audioMode === 'en_zh') {
@@ -683,6 +693,7 @@ export default function App() {
         if (nextId && nextId !== currentArticle.id) {
           try { window.speechSynthesis.cancel(); } catch {}
           setCurrentIndex(0);
+          pendingTitleAnnounceRef.current = nextId;
           setCurrentArticleId(nextId);
           showToast('⏭️ 自動連播下一篇...');
         } else {
