@@ -148,7 +148,7 @@ test('News in Levels level 1: >=4 paragraphs, no "Difficult words" or video hint
 });
 
 // BNE 主頁的正文只有「兩段」（<article> 內一個 <p>，以 <br><br> 分段，各約 110–130 字），
-// 所以這裡斷言 >=2 而不是 >=4；見 DONE-WO-T009-red 的待決事項。
+// 所以這裡斷言 =2；CEO 裁決維持 2 段，品質門檻在句層級過關。
 test('Breaking News English (Kate Middleton): story split on <br><br>, no teacher ad / quote / activity', () => {
   const paras = extractFixture('bne-kate-middleton.html');
   assert.ok(paras.length >= 2, `got ${paras.length}`);
@@ -156,12 +156,17 @@ test('Breaking News English (Kate Middleton): story split on <br><br>, no teache
   assert.match(paras[1], /^In the documentary, Kate spoke candidly/);
   assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
   assert.equal(paras.length, 2);
+  // App 用 splitEnglishSentences 切句後才 validateArticleQuality；這裡用簡單斷句近似
+  assert.equal(validateArticleQuality(paras.flatMap((p) => p.split(/(?<=[.!?])\s+/))).ok, true);
 });
 
 test('Breaking News English (penny coin): last paragraph is story, not classroom activity', () => {
   const paras = extractFixture('bne-penny-coin.html');
   assert.match(paras[0], /^The United States has officially brought an end/);
+  assert.equal(paras.length, 2);
   assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+  // App 用 splitEnglishSentences 切句後才 validateArticleQuality；這裡用簡單斷句近似
+  assert.equal(validateArticleQuality(paras.flatMap((p) => p.split(/(?<=[.!?])\s+/))).ok, true);
 });
 
 test('isValidStoryParagraph rejects NIL difficult-words line and video hint', () => {

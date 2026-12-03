@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { extractArticleParagraphsFromHtml } from './src/lib/articleQuality.ts';
 
 const DB_FILE = path.resolve(process.cwd(), 'hydrogen_db.json');
 
@@ -328,40 +329,7 @@ export default defineConfig({
               return;
             }
 
-            let paragraphs: string[] = [];
-            const jsonLdMatches = rawText.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-            for (const tag of jsonLdMatches) {
-              const bodyMatch = tag.match(/"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-              if (bodyMatch && bodyMatch[1]) {
-                try {
-                  const fullBody = JSON.parse(`"${bodyMatch[1]}"`);
-                  const splitParas = fullBody
-                    .split(/\n+/)
-                    .map((p: string) => decodeEntities(p))
-                    .filter((p: string) => p.length >= 40);
-                  if (splitParas.length >= 2) {
-                    paragraphs = splitParas;
-                    break;
-                  }
-                } catch {
-                  // 忽略
-                }
-              }
-            }
-
-            if (paragraphs.length < 2) {
-              const cleanedHtml = rawText
-                .replace(/<(script|style|nav|header|footer|aside|form|svg|noscript)\b[\s\S]*?<\/\1>/gi, ' ');
-              const pMatches = cleanedHtml.match(/<p\b[^>]*>([\s\S]*?)<\/p>/gi) || [];
-              paragraphs = pMatches
-                .map((p) => decodeEntities(p))
-                .filter(
-                  (p) =>
-                    p.length >= 45 &&
-                    /[.!?]["”']?$/.test(p) &&
-                    !/cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i.test(p)
-                );
-            }
+            const paragraphs = extractArticleParagraphsFromHtml(rawText, decodeEntities);
 
             res.statusCode = 200;
             res.end(JSON.stringify({ ok: true, paragraphs: paragraphs.filter((p) => !/^Additional reporting by\b/i.test(p)) }));

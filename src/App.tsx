@@ -148,8 +148,8 @@ const RSS_FEEDS: FeedSource[] = [
   },
   // 🌱 簡易英文
   {
-    name: 'VOA Learning English（美國之音慢速簡易英文）',
-    url: 'https://learningenglish.voanews.com/api/',
+    name: 'VOA Learning English - All About America（美國之音慢速簡易英文）',
+    url: 'https://learningenglish.voanews.com/api/zbmroml-vomx-tpeqboo_',
     topic: '簡易英文',
     hintLevel: 'Easy',
   },
