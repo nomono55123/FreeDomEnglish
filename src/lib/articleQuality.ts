@@ -13,6 +13,10 @@ const EXERCISE_LABEL_RE = /^\s*(?:exercise|activity|quiz|task|part)\s*\d+\b/i;
 const EXERCISE_SECTION_HEADING_RE =
   /^(?:try the same news story|gap[\s-]?fill|listening gap[\s-]?fill|true\s*\/\s*false|synonym match|phrase match|put the words in the gaps|put the text back together|multiple choice|spelling|put the scrambled|comprehension questions?|vocabulary matching|after reading|before reading|while reading|discussion|homework|free writing|role[\s-]?play)\b/i;
 
+// 簡易英文站的非正文段：NIL 生字表／影片提示、BNE 課堂活動、VOA 署名行（錨定開頭或固定句型，避免誤殺一般新聞）
+const EASY_SITE_NOISE_RE =
+  /^Difficult words:|^You can watch the original video\b|^\d+\.\s+[A-Z][A-Z' &-]*:\s+Students\b|\b(?:wrote|reported) this story for (?:VOA Learning English|the Associated Press|Reuters|AP)\b/;
+
 const BOILERPLATE_RE =
   /cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i;
 
@@ -38,6 +42,7 @@ export function isValidStoryParagraph(text: string): boolean {
   if (!/[.!?]["”']?$/.test(p)) return false;
   if (BOILERPLATE_RE.test(p)) return false;
   if (/^Additional reporting by\b/i.test(p)) return false;
+  if (EASY_SITE_NOISE_RE.test(p)) return false;
   if (isClozeOrExerciseText(p)) return false;
   return true;
 }
@@ -109,8 +114,12 @@ function collectParagraphsFromHtmlChunk(
       break;
     }
 
-    if (/^<p\b/i.test(rawBlock) && isValidStoryParagraph(text)) {
-      paragraphs.push(text);
+    if (/^<p\b/i.test(rawBlock)) {
+      // BNE 等站把多段正文放在同一個 <p>，以 <br><br> 分段
+      for (const part of rawBlock.split(/<br\s*\/?>\s*<br\s*\/?>/i)) {
+        const partText = decodeEntities(part);
+        if (partText && isValidStoryParagraph(partText)) paragraphs.push(partText);
+      }
     }
   }
 

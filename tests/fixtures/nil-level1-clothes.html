@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="en-US">
+<head><script>if(navigator.userAgent.match(/MSIE|Internet Explorer/i)||navigator.userAgent.match(/Trident\/7\..*?rv:11/i)){var href=document.location.href;if(!href.match(/[?&]nowprocket/)){if(href.indexOf("?")==-1){if(href.indexOf("#")==-1){document.location.href=href+"?nowprocket=1"}else{document.location.href=href.replace("#","?nowprocket=1#")}}else{if(href.indexOf("#")==-1){document.location.href=href+"&nowprocket=1"}else{document.location.href=href.replace("#","&nowprocket=1#")}}}}</script><script>(()=>{class RocketLazyLoadScripts{constructor(){this.v="1.2.6",this.triggerEvents=["keydown","mousedown","mousemove","touchmove","touchstart","touchend","wheel"],this.userEventHandler=this.t.bind(this),this.touchStartHandler=this.i.bind(this),this.touchMoveHandler=this.o.bind(this),this.touchEndHandler=this.h.bind(this),this.clickHandler=this.u.bind(this),this.interceptedClicks=[],this.interceptedClickListeners=[],this.l(this),window.addEventListener("pageshow",(t=>{this.persisted=t.persisted,this.everythingLoaded&&this.m()})),this.CSPIssue=sessionStorage.getItem("rocketCSPIssue"),document.addEventListener("securitypolicyviolation",(t=>{this.CSPIssue||"script-src-elem"!==t.violatedDirective||"data"!==t.blockedURI||(this.CSPIssue=!0,sessionStorage.setItem("rocketCSPIssue",!0))})),document.addEventListener("DOMContentLoaded",(()=>{this.k()})),this.delayedScripts={normal:[],async:[],defer:[]},this.trash=[],this.allJQueries=[]}p(t){document.hidden?t.t():(this.triggerEvents.forEach((e=>window.addEventListener(e,t.userEventHandler,{passive:!0}))),window.addEventListener("touchstart",t.touchStartHandler,{passive:!0}),window.addEventListener("mousedown",t.touchStartHandler),document.addEventListener("visibilitychange",t.userEventHandler))}_(){this.triggerEvents.forEach((t=>window.removeEventListener(t,this.userEventHandler,{passive:!0}))),document.removeEventListener("visibilitychange",this.userEventHandler)}i(t){"HTML"!==t.target.tagName&&(window.addEventListener("touchend",this.touchEndHandler),window.addEventListener("mouseup",this.touchEndHandler),window.addEventListener("touchmove",this.touchMoveHandler,{passive:!0}),window.addEventListener("mousemove",this.touchMoveHandler),t.target.addEventListener("click",this.clickHandler),this.L(t.target,!0),this.S(t.target,"onclick","rocket-onclick"),this.C())}o(t){window.removeEventListener("touchend",this.touchEndHandler),window.removeEventListener("mouseup",this.touchEndHandler),window.removeEventListener("touchmove",this.touchMoveHandler,{passive:!0}),window.removeEventListener("mousemove",this.touchMoveHandler),t.target.removeEventListener("click",this.clickHandler),this.L(t.target,!1),this.S(t.target,"rocket-onclick","onclick"),this.M()}h(){window.removeEventListener("touchend",this.touchEndHandler),window.removeEventListener("mouseup",this.touchEndHandler),window.removeEventListener("touchmove",this.touchMoveHandler,{passive:!0}),window.removeEventListener("mousemove",this.touchMoveHandler)}u(t){t.target.removeEventListener("click",this.clickHandler),this.L(t.target,!1),this.S(t.target,"rocket-onclick","onclick"),this.interceptedClicks.push(t),t.preventDefault(),t.stopPropagation(),t.stopImmediatePropagation(),this.M()}O(){window.removeEventListener("touchstart",this.touchStartHandler,{passive:!0}),window.removeEventListener("mousedown",this.touchStartHandler),this.interceptedClicks.forEach((t=>{t.target.dispatchEvent(new MouseEvent("click",{view:t.view,bubbles:!0,cancelable:!0}))}))}l(t){EventTarget.prototype.addEventListenerWPRocketBase=EventTarget.prototype.addEventListener,EventTarget.prototype.addEventListener=function(e,i,o){"click"!==e||t.windowLoaded||i===t.clickHandler||t.interceptedClickListeners.push({target:this,func:i,options:o}),(this||window).addEventListenerWPRocketBase(e,i,o)}}L(t,e){this.interceptedClickListeners.forEach((i=>{i.target===t&&(e?t.removeEventListener("click",i.func,i.options):t.addEventListener("click",i.func,i.options))})),t.parentNode!==document.documentElement&&this.L(t.parentNode,e)}D(){return new Promise((t=>{this.P?this.M=t:t()}))}C(){this.P=!0}M(){this.P=!1}S(t,e,i){t.hasAttribute&&t.hasAttribute(e)&&(event.target.setAttribute(i,event.target.getAttribute(e)),event.target.removeAttribute(e))}t(){this._(this),"loading"===document.readyState?document.addEventListener("DOMContentLoaded",this.R.bind(this)):this.R()}k(){let t=[];document.querySelectorAll("script[type=rocketlazyloadscript][data-rocket-src]").forEach((e=>{let i=e.getAttribute("data-rocket-src");if(i&&!i.startsWith("data:")){0===i.indexOf("//")&&(i=location.protocol+i);try{const o=new URL(i).origin;o!==location.origin&&t.push({src:o,crossOrigin:e.crossOrigin||"module"===e.getAttribute("data-rocket-type")})}catch(t){}}})),t=[...new Map(t.map((t=>[JSON.stringify(t),t]))).values()],this.T(t,"preconnect")}async R(){this.lastBreath=Date.now(),this.j(this),this.F(this),this.I(),this.W(),this.q(),await this.A(this.delayedScripts.normal),await this.A(this.delayedScripts.defer),await this.A(this.delayedScripts.async);try{await this.U(),await this.H(this),await this.J()}catch(t){console.error(t)}window.dispatchEvent(new Event("rocket-allScriptsLoaded")),this.everythingLoaded=!0,this.D().then((()=>{this.O()})),this.N()}W(){document.querySelectorAll("script[type=rocketlazyloadscript]").forEach((t=>{t.hasAttribute("data-rocket-src")?t.hasAttribute("async")&&!1!==t.async?this.delayedScripts.async.push(t):t.hasAttribute("defer")&&!1!==t.defer||"module"===t.getAttribute("data-rocket-type")?this.delayedScripts.defer.push(t):this.delayedScripts.normal.push(t):this.delayedScripts.normal.push(t)}))}async B(t){if(await this.G(),!0!==t.noModule||!("noModule"in HTMLScriptElement.prototype))return new Promise((e=>{let i;function o(){(i||t).setAttribute("data-rocket-status","executed"),e()}try{if(navigator.userAgent.indexOf("Firefox/")>0||""===navigator.vendor||this.CSPIssue)i=document.createElement("script"),[...t.attributes].forEach((t=>{let e=t.nodeName;"type"!==e&&("data-rocket-type"===e&&(e="type"),"data-rocket-src"===e&&(e="src"),i.setAttribute(e,t.nodeValue))})),t.text&&(i.text=t.text),i.hasAttribute("src")?(i.addEventListener("load",o),i.addEventListener("error",(function(){i.setAttribute("data-rocket-status","failed-network"),e()})),setTimeout((()=>{i.isConnected||e()}),1)):(i.text=t.text,o()),t.parentNode.replaceChild(i,t);else{const i=t.getAttribute("data-rocket-type"),s=t.getAttribute("data-rocket-src");i?(t.type=i,t.removeAttribute("data-rocket-type")):t.removeAttribute("type"),t.addEventListener("load",o),t.addEventListener("error",(i=>{this.CSPIssue&&i.target.src.startsWith("data:")?(console.log("WPRocket: data-uri blocked by CSP -> fallback"),t.removeAttribute("src"),this.B(t).then(e)):(t.setAttribute("data-rocket-status","failed-network"),e())})),s?(t.removeAttribute("data-rocket-src"),t.src=s):t.src="data:text/javascript;base64,"+window.btoa(unescape(encodeURIComponent(t.text)))}}catch(i){t.setAttribute("data-rocket-status","failed-transform"),e()}}));t.setAttribute("data-rocket-status","skipped")}async A(t){const e=t.shift();return e&&e.isConnected?(await this.B(e),this.A(t)):Promise.resolve()}q(){this.T([...this.delayedScripts.normal,...this.delayedScripts.defer,...this.delayedScripts.async],"preload")}T(t,e){var i=document.createDocumentFragment();t.forEach((t=>{const o=t.getAttribute&&t.getAttribute("data-rocket-src")||t.src;if(o&&!o.startsWith("data:")){const s=document.createElement("link");s.href=o,s.rel=e,"preconnect"!==e&&(s.as="script"),t.getAttribute&&"module"===t.getAttribute("data-rocket-type")&&(s.crossOrigin=!0),t.crossOrigin&&(s.crossOrigin=t.crossOrigin),t.integrity&&(s.integrity=t.integrity),i.appendChild(s),this.trash.push(s)}})),document.head.appendChild(i)}j(t){let e={};function i(i,o){return e[o].eventsToRewrite.indexOf(i)>=0&&!t.everythingLoaded?"rocket-"+i:i}function o(t,o){!function(t){e[t]||(e[t]={originalFunctions:{add:t.addEventListener,remove:t.removeEventListener},eventsToRewrite:[]},t.addEventListener=function(){arguments[0]=i(arguments[0],t),e[t].originalFunctions.add.apply(t,arguments)},t.removeEventListener=function(){arguments[0]=i(arguments[0],t),e[t].originalFunctions.remove.apply(t,arguments)})}(t),e[t].eventsToRewrite.push(o)}function s(e,i){let o=e[i];e[i]=null,Object.defineProperty(e,i,{get:()=>o||function(){},set(s){t.everythingLoaded?o=s:e["rocket"+i]=o=s}})}o(document,"DOMContentLoaded"),o(window,"DOMContentLoaded"),o(window,"load"),o(window,"pageshow"),o(document,"readystatechange"),s(document,"onreadystatechange"),s(window,"onload"),s(window,"onpageshow");try{Object.defineProperty(document,"readyState",{get:()=>t.rocketReadyState,set(e){t.rocketReadyState=e},configurable:!0}),document.readyState="loading"}catch(t){console.log("WPRocket DJE readyState conflict, bypassing")}}F(t){let e;function i(e){return t.everythingLoaded?e:e.split(" ").map((t=>"load"===t||0===t.indexOf("load.")?"rocket-jquery-load":t)).join(" ")}function o(o){function s(t){const e=o.fn[t];o.fn[t]=o.fn.init.prototype[t]=function(){return this[0]===window&&("string"==typeof arguments[0]||arguments[0]instanceof String?arguments[0]=i(arguments[0]):"object"==typeof arguments[0]&&Object.keys(arguments[0]).forEach((t=>{const e=arguments[0][t];delete arguments[0][t],arguments[0][i(t)]=e}))),e.apply(this,arguments),this}}o&&o.fn&&!t.allJQueries.includes(o)&&(o.fn.ready=o.fn.init.prototype.ready=function(e){return t.domReadyFired?e.bind(document)(o):document.addEventListener("rocket-DOMContentLoaded",(()=>e.bind(document)(o))),o([])},s("on"),s("one"),t.allJQueries.push(o)),e=o}o(window.jQuery),Object.defineProperty(window,"jQuery",{get:()=>e,set(t){o(t)}})}async H(t){const e=document.querySelector("script[data-webpack]");e&&(await async function(){return new Promise((t=>{e.addEventListener("load",t),e.addEventListener("error",t)}))}(),await t.K(),await t.H(t))}async U(){this.domReadyFired=!0;try{document.readyState="interactive"}catch(t){}await this.G(),document.dispatchEvent(new Event("rocket-readystatechange")),await this.G(),document.rocketonreadystatechange&&document.rocketonreadystatechange(),await this.G(),document.dispatchEvent(new Event("rocket-DOMContentLoaded")),await this.G(),window.dispatchEvent(new Event("rocket-DOMContentLoaded"))}async J(){try{document.readyState="complete"}catch(t){}await this.G(),document.dispatchEvent(new Event("rocket-readystatechange")),await this.G(),document.rocketonreadystatechange&&document.rocketonreadystatechange(),await this.G(),window.dispatchEvent(new Event("rocket-load")),await this.G(),window.rocketonload&&window.rocketonload(),await this.G(),this.allJQueries.forEach((t=>t(window).trigger("rocket-jquery-load"))),await this.G();const t=new Event("rocket-pageshow");t.persisted=this.persisted,window.dispatchEvent(t),await this.G(),window.rocketonpageshow&&window.rocketonpageshow({persisted:this.persisted}),this.windowLoaded=!0}m(){document.onreadystatechange&&document.onreadystatechange(),window.onload&&window.onload(),window.onpageshow&&window.onpageshow({persisted:this.persisted})}I(){const t=new Map;document.write=document.writeln=function(e){const i=document.currentScript;i||console.error("WPRocket unable to document.write this: "+e);const o=document.createRange(),s=i.parentElement;let n=t.get(i);void 0===n&&(n=i.nextSibling,t.set(i,n));const c=document.createDocumentFragment();o.setStart(c,0),c.appendChild(o.createContextualFragment(e)),s.insertBefore(c,n)}}async G(){Date.now()-this.lastBreath>45&&(await this.K(),this.lastBreath=Date.now())}async K(){return document.hidden?new Promise((t=>setTimeout(t))):new Promise((t=>requestAnimationFrame(t)))}N(){this.trash.forEach((t=>t.remove()))}static run(){const t=new RocketLazyLoadScripts;t.p(t)}}RocketLazyLoadScripts.run()})();</script>
+
+  <title>People trash many clothes – level 1 - News in Levels</title>
+  <meta name='robots' content='index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' />
+<link rel="preload" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/fonts/plus-jakarta-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/fonts/plus-jakarta-sans-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="theme-color" content="#4338CA">
+
+	<!-- This site is optimized with the Yoast SEO plugin v28.9 - https://yoast.com/product/yoast-seo-wordpress/ -->
+	<meta name="description" content="Clothing companies make too many clothes. These clothes do not last very long. People throw them away after a few times." />
+	<link rel="canonical" href="https://www.newsinlevels.com/products/people-trash-many-clothes-level-1/" />
+	<meta property="og:locale" content="en_US" />
+	<meta property="og:type" content="article" />
+	<meta property="og:title" content="People trash many clothes – level 1 - News in Levels" />
+	<meta property="og:description" content="Clothing companies make too many clothes. These clothes do not last very long. People throw them away after a few times." />
+	<meta property="og:url" content="https://www.newsinlevels.com/products/people-trash-many-clothes-level-1/" />
+	<meta property="og:site_name" content="News in Levels" />
+	<meta property="article:modified_time" content="2026-12-02T21:05:37+00:00" />
+	<meta property="og:image" content="https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L.jpg" />
+	<meta property="og:image:width" content="600" />
+	<meta property="og:image:height" content="300" />
+	<meta property="og:image:type" content="image/jpeg" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:label1" content="Est. reading time" />
+	<meta name="twitter:data1" content="1 minute" />
+	<script type="application/ld+json" class="yoast-schema-graph">{"@context":"https:\/\/schema.org","@graph":[{"@type":"WebPage","@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/","url":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/","name":"People trash many clothes – level 1 - News in Levels","isPartOf":{"@id":"https:\/\/www.newsinlevels.com\/#website"},"primaryImageOfPage":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#primaryimage"},"image":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#primaryimage"},"thumbnailUrl":"https:\/\/www.newsinlevels.com\/wp-content\/uploads\/2022\/11\/Depositphotos_344659378_L.jpg","datePublished":"2026-12-02T14:00:40+00:00","dateModified":"2026-12-02T21:05:37+00:00","description":"Clothing companies make too many clothes. These clothes do not last very long. People throw them away after a few times.","breadcrumb":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#breadcrumb"},"inLanguage":"en-US","potentialAction":[{"@type":"ReadAction","target":["https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/"]}]},{"@type":"ImageObject","inLanguage":"en-US","@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#primaryimage","url":"https:\/\/www.newsinlevels.com\/wp-content\/uploads\/2022\/11\/Depositphotos_344659378_L.jpg","contentUrl":"https:\/\/www.newsinlevels.com\/wp-content\/uploads\/2022\/11\/Depositphotos_344659378_L.jpg","width":600,"height":300,"caption":"People trash many clothes"},{"@type":"BreadcrumbList","@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https:\/\/www.newsinlevels.com\/"},{"@type":"ListItem","position":2,"name":"products","item":"https:\/\/www.newsinlevels.com\/products\/"},{"@type":"ListItem","position":3,"name":"People trash many clothes – level 1"}]},{"@type":"WebSite","@id":"https:\/\/www.newsinlevels.com\/#website","url":"https:\/\/www.newsinlevels.com\/","name":"News in Levels","description":"We write news in three different levels of English. We want to help you understand English more. Now all students can enjoy reading and listening.","potentialAction":[{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"https:\/\/www.newsinlevels.com\/?s={search_term_string}"},"query-input":{"@type":"PropertyValueSpecification","valueRequired":true,"valueName":"search_term_string"}}],"inLanguage":"en-US","alternateName":"English news and easy articles for students of English","publisher":{"@id":"https:\/\/www.newsinlevels.com\/#organization"}},{"@type":"Organization","@id":"https:\/\/www.newsinlevels.com\/#organization","name":"News in Levels","url":"https:\/\/www.newsinlevels.com\/","logo":{"@type":"ImageObject","@id":"https:\/\/www.newsinlevels.com\/#logo","url":"https:\/\/www.newsinlevels.com\/wp-content\/plugins\/nil-modern\/assets\/icon-512.png","contentUrl":"https:\/\/www.newsinlevels.com\/wp-content\/plugins\/nil-modern\/assets\/icon-512.png","width":512,"height":512,"caption":"News in Levels"},"image":{"@id":"https:\/\/www.newsinlevels.com\/#logo"},"sameAs":["https:\/\/www.facebook.com\/newsinlevels\/"],"parentOrganization":{"@type":"Organization","name":"English in Levels s.r.o.","url":"https:\/\/www.englishinlevels.com\/"}},{"@type":"NewsArticle","@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#article","isPartOf":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/"},"mainEntityOfPage":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/"},"headline":"People trash many clothes – level 1","datePublished":"2026-12-02T14:00:40+00:00","dateModified":"2026-12-02T21:05:37+00:00","author":{"@id":"https:\/\/www.newsinlevels.com\/#organization"},"publisher":{"@id":"https:\/\/www.newsinlevels.com\/#organization"},"inLanguage":"en-US","isAccessibleForFree":true,"audience":{"@type":"EducationalAudience","educationalRole":"student","audienceType":"Students of English as a foreign language"},"educationalLevel":"Level 1 – for students who know 1–1000 English words","image":{"@id":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1\/#primaryimage"},"articleSection":["News"]}]}</script>
+	<!-- / Yoast SEO plugin. -->
+
+
+
+<script data-api-url="https://www.newsinlevels.com/wp-json/wordpress-popular-posts" data-debug="0" data-lang="0" data-post="26486" data-sampling-rate="100" data-sampling="0" data-token="7bf1605ca3" id="wpp-js" src="https://www.newsinlevels.com/wp-content/plugins/wordpress-popular-posts/assets/js/wpp.min.js?ver=7.4.4"></script>
+<link rel="alternate" type="application/rss+xml" title="English news and easy articles for students of English &raquo; People trash many clothes – level 1 Comments Feed" href="https://www.newsinlevels.com/products/people-trash-many-clothes-level-1/feed/" />
+<link rel="alternate" title="oEmbed (JSON)" type="application/json+oembed" href="https://www.newsinlevels.com/wp-json/oembed/1.0/embed?url=https%3A%2F%2Fwww.newsinlevels.com%2Fproducts%2Fpeople-trash-many-clothes-level-1%2F" />
+<link rel="alternate" title="oEmbed (XML)" type="text/xml+oembed" href="https://www.newsinlevels.com/wp-json/oembed/1.0/embed?url=https%3A%2F%2Fwww.newsinlevels.com%2Fproducts%2Fpeople-trash-many-clothes-level-1%2F&#038;format=xml" />
+<!-- www.newsinlevels.com is managing ads with Advanced Ads 2.0.29 – https://wpadvancedads.com/ --><!--noptimize--><script id="newsi-ready">
+			window.advanced_ads_ready=function(e,a){a=a||"complete";var d=function(e){return"interactive"===a?"loading"!==e:"complete"===e};d(document.readyState)?e():document.addEventListener("readystatechange",(function(a){d(a.target.readyState)&&e()}),{once:"interactive"===a})},window.advanced_ads_ready_queue=window.advanced_ads_ready_queue||[];		</script>
+		<!--/noptimize--><style id="wp-img-auto-sizes-contain-inline-css">
+img:is([sizes=auto i],[sizes^="auto," i]){contain-intrinsic-size:3000px 1500px}
+/*# sourceURL=wp-img-auto-sizes-contain-inline-css */
+</style>
+<style id="wp-emoji-styles-inline-css">
+
+	img.wp-smiley, img.emoji {
+		display: inline !important;
+		border: none !important;
+		box-shadow: none !important;
+		height: 1em !important;
+		width: 1em !important;
+		margin: 0 0.07em !important;
+		vertical-align: -0.1em !important;
+		background: none !important;
+		padding: 0 !important;
+	}
+/*# sourceURL=wp-emoji-styles-inline-css */
+</style>
+<style id="wp-block-library-inline-css">
+:root{--wp-block-synced-color:#7a00df;--wp-block-synced-color--rgb:122,0,223;--wp-bound-block-color:var(--wp-block-synced-color);--wp-editor-canvas-background:#ddd;--wp-admin-theme-color:#007cba;--wp-admin-theme-color--rgb:0,124,186;--wp-admin-theme-color-darker-10:#006ba1;--wp-admin-theme-color-darker-10--rgb:0,107,160.5;--wp-admin-theme-color-darker-20:#005a87;--wp-admin-theme-color-darker-20--rgb:0,90,135;--wp-admin-border-width-focus:2px}@media (min-resolution:192dpi){:root{--wp-admin-border-width-focus:1.5px}}.wp-element-button{cursor:pointer}:root .has-very-light-gray-background-color{background-color:#eee}:root .has-very-dark-gray-background-color{background-color:#313131}:root .has-very-light-gray-color{color:#eee}:root .has-very-dark-gray-color{color:#313131}:root .has-vivid-green-cyan-to-vivid-cyan-blue-gradient-background{background:linear-gradient(135deg,#00d084,#0693e3)}:root .has-purple-crush-gradient-background{background:linear-gradient(135deg,#34e2e4,#4721fb 50%,#ab1dfe)}:root .has-hazy-dawn-gradient-background{background:linear-gradient(135deg,#faaca8,#dad0ec)}:root .has-subdued-olive-gradient-background{background:linear-gradient(135deg,#fafae1,#67a671)}:root .has-atomic-cream-gradient-background{background:linear-gradient(135deg,#fdd79a,#004a59)}:root .has-nightshade-gradient-background{background:linear-gradient(135deg,#330968,#31cdcf)}:root .has-midnight-gradient-background{background:linear-gradient(135deg,#020381,#2874fc)}:root{--wp--preset--font-size--normal:16px;--wp--preset--font-size--huge:42px}.has-regular-font-size{font-size:1em}.has-larger-font-size{font-size:2.625em}.has-normal-font-size{font-size:var(--wp--preset--font-size--normal)}.has-huge-font-size{font-size:var(--wp--preset--font-size--huge)}:root .has-text-align-center{text-align:center}:root .has-text-align-left{text-align:left}:root .has-text-align-right{text-align:right}.has-fit-text{white-space:nowrap!important}#end-resizable-editor-section{display:none}.aligncenter{clear:both}.items-justified-left{justify-content:flex-start}.items-justified-center{justify-content:center}.items-justified-right{justify-content:flex-end}.items-justified-space-between{justify-content:space-between}.screen-reader-text{word-wrap:normal!important;border:0;clip-path:inset(50%);height:1px;margin:-1px;overflow:hidden;padding:0;position:absolute;width:1px;word-break:normal!important}.screen-reader-text:focus{background-color:#ddd;clip-path:none;color:#444;display:block;font-size:1em;height:auto;left:5px;line-height:normal;padding:15px 23px 14px;text-decoration:none;top:5px;width:auto;z-index:100000}html :where(.has-border-color){border-style:solid}html :where([style^=border-color],[style*=";border-color"],[style*="; border-color"]){border-style:solid}html :where([style^=border-top-color],[style*=";border-top-color"],[style*="; border-top-color"]){border-top-style:solid}html :where([style^=border-right-color],[style*=";border-right-color"],[style*="; border-right-color"]){border-right-style:solid}html :where([style^=border-bottom-color],[style*=";border-bottom-color"],[style*="; border-bottom-color"]){border-bottom-style:solid}html :where([style^=border-left-color],[style*=";border-left-color"],[style*="; border-left-color"]){border-left-style:solid}html :where([style^=border-width],[style*=";border-width"],[style*="; border-width"]){border-style:solid}html :where([style^=border-top-width],[style*=";border-top-width"],[style*="; border-top-width"]){border-top-style:solid}html :where([style^=border-right-width],[style*=";border-right-width"],[style*="; border-right-width"]){border-right-style:solid}html :where([style^=border-bottom-width],[style*=";border-bottom-width"],[style*="; border-bottom-width"]){border-bottom-style:solid}html :where([style^=border-left-width],[style*=";border-left-width"],[style*="; border-left-width"]){border-left-style:solid}html :where(img[class*=wp-image-]){height:auto;max-width:100%}:where(figure){margin:0 0 1em}html :where(.is-position-sticky){--wp-admin--admin-bar--position-offset:var(--wp-admin--admin-bar--height,0px)}@media screen and (max-width:600px){html :where(.is-position-sticky){--wp-admin--admin-bar--position-offset:0px}}
+
+/*# sourceURL=/wp-includes/css/dist/block-library/common.min.css */
+</style>
+<style id="classic-theme-styles-inline-css">
+/*! This file is auto-generated */
+.wp-block-button__link{color:#fff;background-color:#32373c;border-radius:9999px;box-shadow:none;text-decoration:none;padding:calc(.667em + 2px) calc(1.333em + 2px);font-size:1.125em}.wp-block-file__button{background:#32373c;color:#fff;text-decoration:none}
+/*# sourceURL=/wp-includes/css/classic-themes.min.css */
+</style>
+
+<style id="global-styles-inline-css">
+:root{--wp--preset--aspect-ratio--square: 1;--wp--preset--aspect-ratio--4-3: 4/3;--wp--preset--aspect-ratio--3-4: 3/4;--wp--preset--aspect-ratio--3-2: 3/2;--wp--preset--aspect-ratio--2-3: 2/3;--wp--preset--aspect-ratio--16-9: 16/9;--wp--preset--aspect-ratio--9-16: 9/16;--wp--preset--color--black: #000000;--wp--preset--color--cyan-bluish-gray: #abb8c3;--wp--preset--color--white: #ffffff;--wp--preset--color--pale-pink: #f78da7;--wp--preset--color--vivid-red: #cf2e2e;--wp--preset--color--luminous-vivid-orange: #ff6900;--wp--preset--color--luminous-vivid-amber: #fcb900;--wp--preset--color--light-green-cyan: #7bdcb5;--wp--preset--color--vivid-green-cyan: #00d084;--wp--preset--color--pale-cyan-blue: #8ed1fc;--wp--preset--color--vivid-cyan-blue: #0693e3;--wp--preset--color--vivid-purple: #9b51e0;--wp--preset--gradient--vivid-cyan-blue-to-vivid-purple: linear-gradient(135deg,rgb(6,147,227) 0%,rgb(155,81,224) 100%);--wp--preset--gradient--light-green-cyan-to-vivid-green-cyan: linear-gradient(135deg,rgb(122,220,180) 0%,rgb(0,208,130) 100%);--wp--preset--gradient--luminous-vivid-amber-to-luminous-vivid-orange: linear-gradient(135deg,rgb(252,185,0) 0%,rgb(255,105,0) 100%);--wp--preset--gradient--luminous-vivid-orange-to-vivid-red: linear-gradient(135deg,rgb(255,105,0) 0%,rgb(207,46,46) 100%);--wp--preset--gradient--very-light-gray-to-cyan-bluish-gray: linear-gradient(135deg,rgb(238,238,238) 0%,rgb(169,184,195) 100%);--wp--preset--gradient--cool-to-warm-spectrum: linear-gradient(135deg,rgb(74,234,220) 0%,rgb(151,120,209) 20%,rgb(207,42,186) 40%,rgb(238,44,130) 60%,rgb(251,105,98) 80%,rgb(254,248,76) 100%);--wp--preset--gradient--blush-light-purple: linear-gradient(135deg,rgb(255,206,236) 0%,rgb(152,150,240) 100%);--wp--preset--gradient--blush-bordeaux: linear-gradient(135deg,rgb(254,205,165) 0%,rgb(254,45,45) 50%,rgb(107,0,62) 100%);--wp--preset--gradient--luminous-dusk: linear-gradient(135deg,rgb(255,203,112) 0%,rgb(199,81,192) 50%,rgb(65,88,208) 100%);--wp--preset--gradient--pale-ocean: linear-gradient(135deg,rgb(255,245,203) 0%,rgb(182,227,212) 50%,rgb(51,167,181) 100%);--wp--preset--gradient--electric-grass: linear-gradient(135deg,rgb(202,248,128) 0%,rgb(113,206,126) 100%);--wp--preset--gradient--midnight: linear-gradient(135deg,rgb(2,3,129) 0%,rgb(40,116,252) 100%);--wp--preset--font-size--small: 13px;--wp--preset--font-size--medium: 20px;--wp--preset--font-size--large: 36px;--wp--preset--font-size--x-large: 42px;--wp--preset--spacing--20: 0.44rem;--wp--preset--spacing--30: 0.67rem;--wp--preset--spacing--40: 1rem;--wp--preset--spacing--50: 1.5rem;--wp--preset--spacing--60: 2.25rem;--wp--preset--spacing--70: 3.38rem;--wp--preset--spacing--80: 5.06rem;--wp--preset--shadow--natural: 6px 6px 9px rgba(0, 0, 0, 0.2);--wp--preset--shadow--deep: 12px 12px 50px rgba(0, 0, 0, 0.4);--wp--preset--shadow--sharp: 6px 6px 0px rgba(0, 0, 0, 0.2);--wp--preset--shadow--outlined: 6px 6px 0px -3px rgb(255, 255, 255), 6px 6px rgb(0, 0, 0);--wp--preset--shadow--crisp: 6px 6px 0px rgb(0, 0, 0);}.wp-block-button{--wp--preset--dimension--25: 25%;--wp--preset--dimension--50: 50%;--wp--preset--dimension--75: 75%;--wp--preset--dimension--100: 100%;}:where(body) { margin: 0; }:where(.is-layout-flex){gap: 0.5em;}:where(.is-layout-grid){gap: 0.5em;}body .is-layout-flex{display: flex;}.is-layout-flex{flex-wrap: wrap;align-items: center;}.is-layout-flex > :is(*, div){margin: 0;}body .is-layout-grid{display: grid;}.is-layout-grid > :is(*, div){margin: 0;}body{padding-top: 0px;padding-right: 0px;padding-bottom: 0px;padding-left: 0px;}:root :where(.wp-element-button, .wp-block-button__link){background-color: #32373c;border-width: 0;color: #fff;font-family: inherit;font-size: inherit;font-style: inherit;font-weight: inherit;letter-spacing: inherit;line-height: inherit;padding-top: calc(0.667em + 2px);padding-right: calc(1.333em + 2px);padding-bottom: calc(0.667em + 2px);padding-left: calc(1.333em + 2px);text-decoration: none;text-transform: inherit;}.has-black-color{color: var(--wp--preset--color--black) !important;}.has-cyan-bluish-gray-color{color: var(--wp--preset--color--cyan-bluish-gray) !important;}.has-white-color{color: var(--wp--preset--color--white) !important;}.has-pale-pink-color{color: var(--wp--preset--color--pale-pink) !important;}.has-vivid-red-color{color: var(--wp--preset--color--vivid-red) !important;}.has-luminous-vivid-orange-color{color: var(--wp--preset--color--luminous-vivid-orange) !important;}.has-luminous-vivid-amber-color{color: var(--wp--preset--color--luminous-vivid-amber) !important;}.has-light-green-cyan-color{color: var(--wp--preset--color--light-green-cyan) !important;}.has-vivid-green-cyan-color{color: var(--wp--preset--color--vivid-green-cyan) !important;}.has-pale-cyan-blue-color{color: var(--wp--preset--color--pale-cyan-blue) !important;}.has-vivid-cyan-blue-color{color: var(--wp--preset--color--vivid-cyan-blue) !important;}.has-vivid-purple-color{color: var(--wp--preset--color--vivid-purple) !important;}.has-black-background-color{background-color: var(--wp--preset--color--black) !important;}.has-cyan-bluish-gray-background-color{background-color: var(--wp--preset--color--cyan-bluish-gray) !important;}.has-white-background-color{background-color: var(--wp--preset--color--white) !important;}.has-pale-pink-background-color{background-color: var(--wp--preset--color--pale-pink) !important;}.has-vivid-red-background-color{background-color: var(--wp--preset--color--vivid-red) !important;}.has-luminous-vivid-orange-background-color{background-color: var(--wp--preset--color--luminous-vivid-orange) !important;}.has-luminous-vivid-amber-background-color{background-color: var(--wp--preset--color--luminous-vivid-amber) !important;}.has-light-green-cyan-background-color{background-color: var(--wp--preset--color--light-green-cyan) !important;}.has-vivid-green-cyan-background-color{background-color: var(--wp--preset--color--vivid-green-cyan) !important;}.has-pale-cyan-blue-background-color{background-color: var(--wp--preset--color--pale-cyan-blue) !important;}.has-vivid-cyan-blue-background-color{background-color: var(--wp--preset--color--vivid-cyan-blue) !important;}.has-vivid-purple-background-color{background-color: var(--wp--preset--color--vivid-purple) !important;}.has-black-border-color{border-color: var(--wp--preset--color--black) !important;}.has-cyan-bluish-gray-border-color{border-color: var(--wp--preset--color--cyan-bluish-gray) !important;}.has-white-border-color{border-color: var(--wp--preset--color--white) !important;}.has-pale-pink-border-color{border-color: var(--wp--preset--color--pale-pink) !important;}.has-vivid-red-border-color{border-color: var(--wp--preset--color--vivid-red) !important;}.has-luminous-vivid-orange-border-color{border-color: var(--wp--preset--color--luminous-vivid-orange) !important;}.has-luminous-vivid-amber-border-color{border-color: var(--wp--preset--color--luminous-vivid-amber) !important;}.has-light-green-cyan-border-color{border-color: var(--wp--preset--color--light-green-cyan) !important;}.has-vivid-green-cyan-border-color{border-color: var(--wp--preset--color--vivid-green-cyan) !important;}.has-pale-cyan-blue-border-color{border-color: var(--wp--preset--color--pale-cyan-blue) !important;}.has-vivid-cyan-blue-border-color{border-color: var(--wp--preset--color--vivid-cyan-blue) !important;}.has-vivid-purple-border-color{border-color: var(--wp--preset--color--vivid-purple) !important;}.has-vivid-cyan-blue-to-vivid-purple-gradient-background{background: var(--wp--preset--gradient--vivid-cyan-blue-to-vivid-purple) !important;}.has-light-green-cyan-to-vivid-green-cyan-gradient-background{background: var(--wp--preset--gradient--light-green-cyan-to-vivid-green-cyan) !important;}.has-luminous-vivid-amber-to-luminous-vivid-orange-gradient-background{background: var(--wp--preset--gradient--luminous-vivid-amber-to-luminous-vivid-orange) !important;}.has-luminous-vivid-orange-to-vivid-red-gradient-background{background: var(--wp--preset--gradient--luminous-vivid-orange-to-vivid-red) !important;}.has-very-light-gray-to-cyan-bluish-gray-gradient-background{background: var(--wp--preset--gradient--very-light-gray-to-cyan-bluish-gray) !important;}.has-cool-to-warm-spectrum-gradient-background{background: var(--wp--preset--gradient--cool-to-warm-spectrum) !important;}.has-blush-light-purple-gradient-background{background: var(--wp--preset--gradient--blush-light-purple) !important;}.has-blush-bordeaux-gradient-background{background: var(--wp--preset--gradient--blush-bordeaux) !important;}.has-luminous-dusk-gradient-background{background: var(--wp--preset--gradient--luminous-dusk) !important;}.has-pale-ocean-gradient-background{background: var(--wp--preset--gradient--pale-ocean) !important;}.has-electric-grass-gradient-background{background: var(--wp--preset--gradient--electric-grass) !important;}.has-midnight-gradient-background{background: var(--wp--preset--gradient--midnight) !important;}.has-small-font-size{font-size: var(--wp--preset--font-size--small) !important;}.has-medium-font-size{font-size: var(--wp--preset--font-size--medium) !important;}.has-large-font-size{font-size: var(--wp--preset--font-size--large) !important;}.has-x-large-font-size{font-size: var(--wp--preset--font-size--x-large) !important;}
+/*# sourceURL=global-styles-inline-css */
+</style>
+
+<link data-minify="1" rel='stylesheet' id='dil-comments-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/nil-comments/assets/comments.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='tl-popup-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/tl-popup/assets/tl-popup.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='wordpress-popular-posts-css-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/wordpress-popular-posts/assets/css/wpp.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='bootstrap-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/themes/newsin/css/bootstrap.min.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='font-awesome-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/themes/newsin/css/font-awesome.min.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='style-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/themes/newsin/style.css?ver=1796077429' media='all' />
+<link data-minify="1" rel='stylesheet' id='respo-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/themes/newsin/css/responsive.css?ver=1796077429' media='all' />
+<link rel='stylesheet' id='fancybox-css' href='https://www.newsinlevels.com/wp-content/plugins/easy-fancybox/fancybox/1.5.4/jquery.fancybox.min.css?ver=7.1.5' media='screen' />
+<link data-minify="1" rel='stylesheet' id='nil-modern-css' href='https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/nil-modern/modern.css?ver=1796077429' media='all' />
+<script type="rocketlazyloadscript" id="jquery-core-js" data-rocket-src="https://www.newsinlevels.com/wp-includes/js/jquery/jquery.min.js?ver=3.7.1" defer></script>
+<script type="rocketlazyloadscript" id="jquery-migrate-js" data-rocket-src="https://www.newsinlevels.com/wp-includes/js/jquery/jquery-migrate.min.js?ver=3.4.1" defer></script>
+<script type="rocketlazyloadscript" id="advanced-ads-advanced-js-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/advanced-ads/assets/dist/advanced.js?ver=69b8621726ae47ff8d2c" defer></script>
+<script id="utils-js-extra">
+var userSettings = {"url":"/","uid":"0","time":"1796245576","secure":"1"};
+//# sourceURL=utils-js-extra
+</script>
+<script type="rocketlazyloadscript" id="utils-js" data-rocket-src="https://www.newsinlevels.com/wp-includes/js/utils.min.js?ver=7.1.5" defer></script>
+<link rel="https://api.w.org/" href="https://www.newsinlevels.com/wp-json/" /><link rel="alternate" title="JSON" type="application/json" href="https://www.newsinlevels.com/wp-json/wp/v2/products/26486" /><link rel="EditURI" type="application/rsd+xml" title="RSD" href="https://www.newsinlevels.com/xmlrpc.php?rsd" />
+<meta name="generator" content="WordPress 7.1.5" />
+<link rel='shortlink' href='https://www.newsinlevels.com/?p=26486' />
+<!-- start Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" data-cfasync="false">
+  window.ramp = window.ramp || {};
+  window.ramp.que = window.ramp.que || [];
+</script>
+
+ <script type="rocketlazyloadscript" data-cfasync="false">
+            (function() {
+                var params = new URLSearchParams(window.location.search);
+                if (params.has('pw-enabled')) {
+                    var s = document.createElement('script');
+                    s.src = 'https://cdn.intergient.com/1025793/77843/ramp.js';
+                    s.async = true;
+                    s.setAttribute('data-cfasync', 'false');
+
+                    // Option 1: defer until DOM is ready
+                    if (document.body) {
+                        document.body.appendChild(s);
+                    } else {
+                        document.addEventListener('DOMContentLoaded', function() {
+                            document.body.appendChild(s);
+                        });
+                    }
+                }
+            }
+            )();
+        </script>
+<!-- end Simple Custom CSS and JS -->
+<!-- start Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" data-sdk="l/1.1.7" data-cfasync="false" data-rocket-src="https://html-load.com/loader.min.js" charset="UTF-8"></script>
+<script type="rocketlazyloadscript">(function(){function t(){const n=["data","check","createElement","84FyynNO","as_index","charCodeAt","error","now","title","_fa_","write",'script[src="https://',"4491025mmwFdx","12122030vXyLak","20797JrNpQZ","connection","currentScript","remove","Failed to load script: ","split","name","Cannot find currentScript","querySelector","8487176UNdynN","host","language",'/loader.min.js"]',"close-error-report","value","hostname","type","getComputedStyle","1110IZzysm","link,style","href","&error=","2lHmJOB","&domain=","location","as_modal_loaded","895514CkDaRi","as_","length","getBoundingClientRect","last_bfa_at","map","searchParams","setItem","Script not found","text","&url=","reload","attributes","7J6Y66q765CcIOyVoOuTnOu4lOuhnSDtlYTthLDroZwg7Ju57Y6Y7J207KeAIOuhnOuUqeyXkCDsi6TtjKjtlZjsmIDsirXri4jri6QuIOyVoOuTnOu4lOuhneydhCDruYTtmZzshLHtmZTtlZwg7ZuEIOybueyCrOydtO2KuOulvCDsnbTsmqntlbTso7zshLjsmpQuICjsnpDshLjtlZwg64K07Jqp7J2AICftmZXsnbgnIOuyhO2KvOydhCDriIzrn6wg7ZmV7J247ZW07KO87IS47JqUKQ","script","appendChild","height","width: 100vw; height: 100vh; z-index: 2147483647; position: fixed; left: 0; top: 0;","message","textContent","POST","toString","none","setAttribute","rtt","width","recovery","btoa","addEventListener","Fallback Failed","outerHTML","append","toLowerCase","128CEgiRG","startsWith","4587363JyEdXh","display","iframe","contains","loader_light","src","87168zZDylW","url","https://report.error-report.com/modal?eventId=","loader-check","onLine","https://report.error-report.com/modal?eventId=&error=","querySelectorAll","removeEventListener","localStorage","https://error-report.com/report","https://report.error-report.com/modal?eventId=&error=Vml0YWwgQVBJIGJsb2NrZWQ%3D&domain=","documentElement","/loader.min.js","style","from","forEach","VGhpcyBwYWdlIGNvdWxkIG5vdCBiZSBsb2FkZWQgcHJvcGVybHkgZHVlIHRvIGluY29ycmVjdCAvIGJhZCBmaWx0ZXJpbmcgcnVsZShzKSBvZiBhZGJsb2NrZXJzIGluIHVzZS4gUGxlYXNlIGRpc2FibGUgYWxsIGFkYmxvY2tlcnMgdG8gY29udGludWUgdXNpbmcgdGhlIHdlYnNpdGUuIChjbGljayBPSyBpZiB5b3UnZCBsaWtlIHRvIGxlYXJuIG1vcmUp","9bhuchS","concat","https://"];return(t=function(){return n})()}function n(o,e){const r=t();return(n=function(t,n){return r[t-=182]})(o,e)}(function(){const o=n,e=t();for(;;)try{if(830605===parseInt(o(229))/1*(parseInt(o(233))/2)+-parseInt(o(274))/3*(-parseInt(o(266))/4)+-parseInt(o(205))/5+parseInt(o(225))/6*(parseInt(o(207))/7)+parseInt(o(216))/8+parseInt(o(190))/9*(parseInt(o(206))/10)+-parseInt(o(268))/11*(parseInt(o(196))/12))break;e.push(e.shift())}catch(t){e.push(e.shift())}})(),(()=>{"use strict";const t=n,o=t=>{const o=n;let e=0;for(let n=0,r=t[o(235)];n<r;n++)e=(e<<5)-e+t[o(198)](n),e|=0;return e},e=class{static[t(194)](){const n=t;var e,r;let c=arguments[n(235)]>0&&void 0!==arguments[0]?arguments[0]:n(259),a=!(arguments[n(235)]>1&&void 0!==arguments[1])||arguments[1];const i=Date[n(200)](),s=i-i%864e5,l=s-864e5,u=s+864e5,d=n(234)+o(c+"_"+s),h=n(234)+o(c+"_"+l),m=n(234)+o(c+"_"+u);return d!==h&&d!==m&&h!==m&&!(null!==(e=null!==(r=window[d])&&void 0!==r?r:window[h])&&void 0!==e?e:window[m])&&(a&&(window[d]=!0,window[h]=!0,window[m]=!0),!0)}};function r(o,e){const r=t;try{window[r(282)][r(240)](window[r(231)][r(217)]+r(202)+btoa(r(237)),Date[r(200)]()[r(254)]())}catch(t){}try{!async function(t,o){const e=r;try{if(await async function(){const t=n;try{if(await async function(){const t=n;if(!navigator[t(278)])return!0;try{await fetch(location[t(227)])}catch(t){return!0}return!1}())return!0;try{if(navigator[t(208)][t(257)]>1e3)return!0}catch(t){}return!1}catch(t){return!1}}())return;const r=await async function(t){const o=n;try{const n=new URL(o(182));n[o(239)][o(264)](o(223),o(272)),n[o(239)][o(264)](o(201),""),n[o(239)][o(264)](o(251),t),n[o(239)][o(264)](o(275),location[o(227)]);const e=await fetch(n[o(227)],{method:o(253)});return await e[o(242)]()}catch(t){return o(199)}}(t);document[e(280)](e(226))[e(188)]((t=>{const n=e;t[n(210)](),t[n(252)]=""}));let a=!1;window[e(261)](e(251),(t=>{const n=e;n(232)===t[n(193)]&&(a=!0)}));const i=document[e(195)](e(270));i[e(273)]=e(276)[e(191)](r,e(228))[e(191)](btoa(t),e(230))[e(191)](o,e(243))[e(191)](btoa(location[e(227)])),i[e(256)](e(186),e(250)),document[e(184)][e(248)](i);const s=t=>{const n=e;n(220)===t[n(193)]&&(i[n(210)](),window[n(281)](n(251),s))};window[e(261)](e(251),s);const l=()=>{const t=e,n=i[t(236)]();return t(255)!==window[t(224)](i)[t(269)]&&0!==n[t(258)]&&0!==n[t(249)]};let u=!1;const d=setInterval((()=>{if(!document[e(271)](i))return clearInterval(d);l()||u||(clearInterval(d),u=!0,c(t,o))}),1e3);setTimeout((()=>{a||u||(u=!0,c(t,o))}),3e3)}catch(n){c(t,o)}}(o,e)}catch(t){c(o,e)}}function c(n,o){const e=t;try{const t=navigator[e(218)][e(265)]()[e(267)]("ko")?decodeURIComponent(escape(atob(e(246)))):atob(e(189));confirm(t)?location[e(227)]=e(279)[e(191)](btoa(n),e(230))[e(191)](o,e(243))[e(191)](btoa(location[e(227)])):location[e(244)]()}catch(t){location[e(227)]=e(183)[e(191)](o)}}(()=>{const n=t,o=t=>n(211)[n(191)](t);let c="";try{var a,i;null===(a=document[n(209)])||void 0===a||a[n(210)]();const t=null!==(i=function(){const t=n,o=t(197)+window[t(260)](window[t(231)][t(222)]);return window[o]}())&&void 0!==i?i:0;if(!e[n(194)](n(277),!1))return;const s="html-load.com,fb.html-load.com,content-loader.com,fb.content-loader.com"[n(212)](",");c=s[0];const l=document[n(215)](n(204)[n(191)](s[t],n(219)));if(!l)throw new Error(n(241));const u=Array[n(187)](l[n(245)])[n(238)]((t=>({name:t[n(213)],value:t[n(221)]})));if(t+1<s[n(235)])return function(t,o){const e=n,r=e(197)+window[e(260)](window[e(231)][e(222)]);window[r]=o}(0,t+1),void function(t,o){const e=n;var r;const c=document[e(195)](e(247));o[e(188)]((t=>{const n=e;let{name:o,value:r}=t;return c[n(256)](o,r)})),c[e(256)](e(273),e(192)[e(191)](t,e(185))),document[e(203)](c[e(263)]);const a=null===(r=document[e(209)])||void 0===r?void 0:r[e(263)];if(!a)throw new Error(e(214));document[e(203)](a)}(s[t+1],u);r(o(n(262)),c)}catch(t){try{t=t[n(254)]()}catch(t){}r(o(t),c)}})()})();})();</script>
+<!-- end Simple Custom CSS and JS -->
+<!-- start Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" async data-rocket-src="https://powerad.ai/239790613192525/script.js"></script><!-- end Simple Custom CSS and JS -->
+<!-- start Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" data-rocket-type="text/javascript" id="" data-rocket-src="https://ads.pro-market.net/ads/scripts/site-160365.js" defer></script><!-- end Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" data-rocket-type="text/javascript">
+(function(url){
+	if(/(?:Chrome\/26\.0\.1410\.63 Safari\/537\.31|WordfenceTestMonBot)/.test(navigator.userAgent)){ return; }
+	var addEvent = function(evt, handler) {
+		if (window.addEventListener) {
+			document.addEventListener(evt, handler, false);
+		} else if (window.attachEvent) {
+			document.attachEvent('on' + evt, handler);
+		}
+	};
+	var removeEvent = function(evt, handler) {
+		if (window.removeEventListener) {
+			document.removeEventListener(evt, handler, false);
+		} else if (window.detachEvent) {
+			document.detachEvent('on' + evt, handler);
+		}
+	};
+	var evts = 'contextmenu dblclick drag dragend dragenter dragleave dragover dragstart drop keydown keypress keyup mousedown mousemove mouseout mouseover mouseup mousewheel scroll'.split(' ');
+	var logHuman = function() {
+		if (window.wfLogHumanRan) { return; }
+		window.wfLogHumanRan = true;
+		var wfscr = document.createElement('script');
+		wfscr.type = 'text/javascript';
+		wfscr.async = true;
+		wfscr.src = url + '&r=' + Math.random();
+		(document.getElementsByTagName('head')[0]||document.getElementsByTagName('body')[0]).appendChild(wfscr);
+		for (var i = 0; i < evts.length; i++) {
+			removeEvent(evts[i], logHuman);
+		}
+	};
+	for (var i = 0; i < evts.length; i++) {
+		addEvent(evts[i], logHuman);
+	}
+})('//www.newsinlevels.com/?wordfence_lh=1&hid=47DC9BF1C875331DCDAEE4F2401405FC');
+</script>            <style id="wpp-loading-animation-styles">@-webkit-keyframes bgslide{from{background-position-x:0}to{background-position-x:-200%}}@keyframes bgslide{from{background-position-x:0}to{background-position-x:-200%}}.wpp-widget-block-placeholder,.wpp-shortcode-placeholder{margin:0 auto;width:60px;height:3px;background:#dd3737;background:linear-gradient(90deg,#dd3737 0%,#571313 10%,#dd3737 100%);background-size:200% auto;border-radius:3px;-webkit-animation:bgslide 1s infinite linear;animation:bgslide 1s infinite linear}</style>
+
+<!--[if lt IE 9]>
+<script src="//oss.maxcdn.com/libs/html5shiv/3.7.0/html5shiv.js"></script>
+<script src="//oss.maxcdn.com/libs/respond.js/1.4.2/respond.min.js"></script>
+<![endif]-->
+<style>.recentcomments a{display:inline !important;padding:0 !important;margin:0 !important;}</style>		<script type="rocketlazyloadscript" data-rocket-type="text/javascript">
+			var advadsCfpQueue = [];
+			var advadsCfpAd = function( adID ) {
+				if ( 'undefined' === typeof advadsProCfp ) {
+					advadsCfpQueue.push( adID )
+				} else {
+					advadsProCfp.addElement( adID )
+				}
+			}
+		</script>
+		<script type="rocketlazyloadscript" async data-rocket-src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2908595857799595" crossorigin="anonymous"></script><link rel="icon" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/favicon.ico?v=1795872561" sizes="any" />
+<link rel="icon" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/favicon.svg?v=1795872561" type="image/svg+xml" />
+<link rel="icon" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/icon-32.png?v=1795872561" sizes="32x32" />
+<link rel="icon" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/icon-192.png?v=1795872561" sizes="192x192" />
+<link rel="apple-touch-icon" href="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/icon-180.png?v=1795872561" />
+<meta name="msapplication-TileImage" content="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/icon-512.png?v=1795872562" />
+<style id="wp-custom-css">
+div#acf-1 {
+    display: block !important;
+}
+
+.article-lower .video-wrap a {
+    display: none;
+}
+
+.page .fancy-facebook-block:has(.nocomments) {
+    display: none;
+}
+</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body class="wp-singular products-template-default single single-products postid-26486 wp-theme-newsin aa-prefix-newsi-">
+  <header class="main-header">
+    <section class="top-header">
+      <div class="container">
+        <div class="header-logo">
+          <a class="nil-logo" href="https://www.newsinlevels.com" aria-label="News in Levels – home"><img class="nil-logo-mark" src="https://www.newsinlevels.com/wp-content/plugins/nil-modern/assets/logo-globe.svg?v=1795872562" alt="" width="46" height="46"><span class="nil-logo-text">News <i>in</i> Levels</span></a>
+        </div>
+        <div class="header-motto-block">
+          <p class="nil-motto">World News for Students of English</p>
+        </div>
+       
+      </div>
+    </section>
+    <section class="main-navbar">
+      <div class="container">
+        <nav class="navbar navbar-default">
+          <div class="container-fluid">
+            <!-- Brand and toggle get grouped for better mobile display -->
+            <div class="navbar-header">
+              <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#bs-example-navbar-collapse-1" aria-expanded="false">
+                <span class="sr-only">Toggle navigation</span>
+                <span class="icon-bar"></span>
+                <span class="icon-bar"></span>
+                <span class="icon-bar"></span>
+              </button>
+            </div>
+
+            <!-- Collect the nav links, forms, and other content for toggling -->
+            <div class="collapse navbar-collapse" id="bs-example-navbar-collapse-1">
+              <ul class="nav navbar-nav">
+                <li><a class="mainhome" href="https://www.newsinlevels.com">Home</a></li>
+                                  <li class="taxonomy dropdown"><a href="https://www.newsinlevels.com/level/level-1/">Level 1</a>
+                                       <ul class="dropdown-menu">
+                                            <li><a href="https://www.newsinlevels.com/category/exercises/?level=level-1">Exercises</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/funny/?level=level-1">Funny</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/history/?level=level-1">History</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/information/?level=level-1">Information</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/interesting/?level=level-1">Interesting</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/nature/?level=level-1">Nature</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/news/?level=level-1">News</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/sport/?level=level-1">Sport</a></li>
+                                          </ul>
+                  </li>
+                                    <li class="taxonomy dropdown"><a href="https://www.newsinlevels.com/level/level-2/">Level 2</a>
+                                       <ul class="dropdown-menu">
+                                            <li><a href="https://www.newsinlevels.com/category/exercises/?level=level-2">Exercises</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/funny/?level=level-2">Funny</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/history/?level=level-2">History</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/information/?level=level-2">Information</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/interesting/?level=level-2">Interesting</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/nature/?level=level-2">Nature</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/news/?level=level-2">News</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/sport/?level=level-2">Sport</a></li>
+                                          </ul>
+                  </li>
+                                    <li class="taxonomy dropdown"><a href="https://www.newsinlevels.com/level/level-3/">Level 3</a>
+                                       <ul class="dropdown-menu">
+                                            <li><a href="https://www.newsinlevels.com/category/exercises/?level=level-3">Exercises</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/funny/?level=level-3">Funny</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/history/?level=level-3">History</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/information/?level=level-3">Information</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/interesting/?level=level-3">Interesting</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/nature/?level=level-3">Nature</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/news/?level=level-3">News</a></li>
+                                            <li><a href="https://www.newsinlevels.com/category/sport/?level=level-3">Sport</a></li>
+                                          </ul>
+                  </li>
+                                    <li id="menu-item-1432" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-1432"><a target="_blank" href="https://www.daysinlevels.com/?utm_source=NiLMenu">DAYS</a></li>
+<li id="menu-item-16076" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-16076"><a target="_blank" href="https://www.robinsoncrusoeinlevels.com/?utm_source=NiLMenu">BOOK 1</a></li>
+<li id="menu-item-1425" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-1425"><a target="_blank" href="https://www.grammarinlevels.com/?utm_source=NiLMenu">GRAMMAR</a></li>
+<li id="menu-item-1427" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-1427"><a target="_blank" href="https://www.thelittleprinceinlevels.com/?utm_source=NiLMenu">BOOK 2</a></li>
+<li id="menu-item-15393" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-15393"><a target="_blank" href="https://www.howtolearnenglishinlevels.com/?utm_source=NiLMenu">LEARN</a></li>
+<li id="menu-item-1428" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-1428"><a target="_blank" href="https://www.videosinlevels.com/?utm_source=NiLMenu">VIDEOS</a></li>
+<li id="menu-item-1430" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-1430"><a target="_blank" href="https://www.speakinlevels.com/?utm_source=NiLMenu">SPEAK</a></li>
+<li id="menu-item-14284" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-14284"><a target="_blank" href="https://www.testlanguages.com/?utm_source=NiLMenu">TEST</a></li>
+                </ul>
+
+<!--
+                <form class="navbar-form navbar-right" role="search" method="get" action="">
+                  <div class="form-group">
+                    <input type="search" class="form-control" placeholder="Search" value="" name="s">
+                  </div>
+                  <button type="submit"><i class="fa fa-search" aria-hidden="true"></i></button>
+                </form>
+-->
+              </div><!-- /.navbar-collapse -->
+            </div><!-- /.container-fluid -->
+          </nav>
+        </div>
+      </section>
+    </header>
+<main class="inner-page product single">
+
+  <div class="inner-in">
+
+      <div class="container">
+
+          <div class="breadcrumb-wrap">
+
+            
+          </div>
+
+          <div class="row">
+
+              <div class="col-md-8">
+
+                  <div class="main-content">
+
+                      <div class="article">
+
+                          <div class="article-upper">
+
+                              <div class="article-title">
+                                  <h1>People trash many clothes – level 1</h1>
+                                </div>
+
+                                
+                                <div class="upper-content">
+
+                                  <div class="img-wrap">
+                                                                          <a href="https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L.jpg">
+
+                                      <picture fetchpriority="high" data-no-lazy="1" class="attachment-size-200x100 size-size-200x100 wp-post-image" decoding="async">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L-200x100.jpg.avif 200w, https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L-300x150.jpg.avif 300w, https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L.jpg.avif 600w" sizes="(max-width: 200px) 100vw, 200px"/>
+<img fetchpriority="high" data-no-lazy="1" width="200" height="100" src="https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L-200x100.jpg" alt="People trash many clothes" decoding="async" srcset="https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L-200x100.jpg 200w, https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L-300x150.jpg 300w, https://www.newsinlevels.com/wp-content/uploads/2022/11/Depositphotos_344659378_L.jpg 600w" sizes="(max-width: 200px) 100vw, 200px"/>
+</picture>
+
+                                      </a>
+
+                                    </div>
+
+                                    <div class="date-and-level">
+
+                                     
+
+                                        <div class="level fancy-buttons">
+
+                                           <ul>
+                                                   
+                                          
+                                        <li class="active"><a href="https://www.newsinlevels.com/products/people-trash-many-clothes-level-1/">Level 1</a></li>
+                                        <li ><a href="https://www.newsinlevels.com/products/people-trash-many-clothes-level-2/">Level 2</a></li>
+                                        <li ><a href="https://www.newsinlevels.com/products/people-trash-many-clothes-level-3/">Level 3</a></li>
+                                                                             </ul>
+
+                                        </div>
+                            
+                                        
+                                        
+                                        
+                                        
+
+                                    </div>
+                                    <div id="nContent">
+                                            <p>02-12-2026 15:00</p>
+<p>Clothing companies make too many clothes. These clothes do not last very long. People throw them away after a few times. People do not think what happens to these clothes.</p>
+<p>Millions of tons of clothes travel from North America, Europe, and Australia. They go to countries like Ghana or India.</p>
+<p>In Ghana, workers sort and sell these clothes. The clothing amount is too much. 40% of these clothes become <strong>waste</strong>. They end up in rivers and the sea.</p>
+<p>Workers in India make new materials from some of these clothes. Even these materials become waste one day.</p>
+<p>Some companies want to change the situation. They make better <strong>quality</strong> clothes. They last longer. The problem is that most companies don’t want to change. They care only about <strong>profit</strong>.</p>
+<p>Difficult words: <a href="https://www.newsinlevels.com/?s=waste" target="_blank" rel="noopener"><strong>waste</strong></a> (things and materials which people throw away), <a href="https://www.newsinlevels.com/?s=quality" target="_blank" rel="noopener"><strong>quality</strong></a> (how good something is), <a href="https://www.newsinlevels.com/?s=profit" target="_blank" rel="noopener"><strong>profit</strong></a> (the money which a company makes).</p>
+<p>You can watch the original video in the Level 3 section.</p>
+                                    </div>
+                                    
+
+
+                                </div>
+                              
+                            </div>
+
+                            <div class="article-lower">
+
+                                
+
+                              <div class="video-wrap">
+                                                                  
+                                  <!--<div class="rbcWidgetArea" style="text-align: center;">-->
+                                  <div class="" style="text-align: center;">
+                                       <iframe width="100%" height="166" scrolling="no" frameborder="no" allow="autoplay" src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/1383777778&color=%234f46e5&auto_play=false&hide_related=false&show_comments=true&show_user=true&show_reposts=false&show_teaser=true"></iframe><div style="font-size: 10px; color: #cccccc;line-break: anywhere;word-break: normal;overflow: hidden;white-space: nowrap;text-overflow: ellipsis; font-family: Interstate,Lucida Grande,Lucida Sans Unicode,Lucida Sans,Garuda,Verdana,Tahoma,sans-serif;font-weight: 100;"><a href="https://soundcloud.com/newsinlevels" title="News in Levels" target="_blank" style="color: #cccccc; text-decoration: none;">News in Levels</a> · <a href="https://soundcloud.com/newsinlevels/people-trash-many-clothes-level-1" title="People Trash Many Clothes – Level 1" target="_blank" style="color: #cccccc; text-decoration: none;">People Trash Many Clothes – Level 1</a></div>                                  </div>
+                                                                        
+                                  
+                                  
+                                  
+                                </div>
+
+                            </div>
+
+                        </div>
+			                        <div class="sponsored-block">
+                                                  <script type="rocketlazyloadscript" async data-rocket-src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2908595857799595"
+     crossorigin="anonymous"></script>
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-format="autorelaxed"
+     data-ad-client="ca-pub-2908595857799595"
+     data-ad-slot="2594327761"></ins>
+<script type="rocketlazyloadscript">
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>                     
+                        </div>
+                         
+                      
+                        <div class="fancy-facebook-block nil-question">
+                            <div class="title">
+                                
+                              <h3>What percentage of the clothes sorted in Ghana becomes waste and ends up in rivers and the sea?</h3>
+
+                            </div>
+                                                
+
+
+
+
+               
+
+                        </div>
+
+                      <section id="dil-comments" class="dilc" data-slug="people-trash-many-clothes-level-1" aria-labelledby="dilc-title"><h3 id="dilc-title" class="dilc-title">Discussion <span class="dilc-count" hidden></span></h3><div class="dilc-composer"></div><div class="dilc-list" aria-live="polite"><p class="dilc-loading">Loading comments…</p></div><noscript><p>Please enable JavaScript to see the discussion.</p></noscript></section>
+<section class="nil-more" aria-label="More news"><nav class="nil-pn" aria-label="Previous and next news"><a class="nil-pn-prev" rel="prev" href="https://www.newsinlevels.com/products/football-fans-fight-at-europa-league-level-1/"><span>&larr; Previous news</span><strong>Football fans fight at Europa League</strong></a><span class="nil-pn-empty"></span></nav><h2 class="nil-more-title">More news in Level 1</h2><div class="nil-more-grid"><article class="nil-more-card"><a class="nil-more-link" href="https://www.newsinlevels.com/products/is-it-safe-to-eat-mold-level-1/"><span class="nil-more-img"><picture class="attachment-size-300x150 size-size-300x150 wp-post-image" loading="lazy" decoding="async">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L-300x150.jpg.avif 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L-200x100.jpg.avif 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L.jpg.avif 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+<img width="300" height="150" src="https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L-300x150.jpg" alt="Is it safe to eat mold?" loading="lazy" decoding="async" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L-300x150.jpg 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L-200x100.jpg 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/moldy-bread-wooden-background-two-Depositphotos_587181416_L.jpg 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+</picture>
+</span><span class="nil-more-date">01-12-2026</span><strong class="nil-more-name">Is it safe to eat mold?</strong></a></article><article class="nil-more-card"><a class="nil-more-link" href="https://www.newsinlevels.com/products/argentina-does-not-want-an-oil-project-level-1/"><span class="nil-more-img"><picture class="attachment-size-300x150 size-size-300x150 wp-post-image" loading="lazy" decoding="async">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L-300x150.jpg.avif 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L-200x100.jpg.avif 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L.jpg.avif 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+<img width="300" height="150" src="https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L-300x150.jpg" alt="Argentina does not want an oil project" loading="lazy" decoding="async" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L-300x150.jpg 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L-200x100.jpg 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/oil-platform-on-sea-Depositphotos_18850939_L.jpg 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+</picture>
+</span><span class="nil-more-date">01-12-2026</span><strong class="nil-more-name">Argentina does not want an oil project</strong></a></article><article class="nil-more-card"><a class="nil-more-link" href="https://www.newsinlevels.com/products/more-cyberattacks-in-europe-and-the-us-level-1/"><span class="nil-more-img"><picture class="attachment-size-300x150 size-size-300x150 wp-post-image" loading="lazy" decoding="async">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L-300x150.jpg.avif 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L-200x100.jpg.avif 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L.jpg.avif 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+<img width="300" height="150" src="https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L-300x150.jpg" alt="More cyberattacks in Europe and the US" loading="lazy" decoding="async" srcset="https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L-300x150.jpg 300w, https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L-200x100.jpg 200w, https://www.newsinlevels.com/wp-content/uploads/2026/11/rendering-computer-keyboard-padlock-representing-Depositphotos_723954354_L.jpg 600w" sizes="auto, (max-width: 300px) 100vw, 300px"/>
+</picture>
+</span><span class="nil-more-date">30-11-2026</span><strong class="nil-more-name">More cyberattacks in Europe and the US</strong></a></article></div><a class="nil-more-all" href="https://www.newsinlevels.com/level/level-1/">All Level 1 news &rarr;</a></section>
+<div class="learn-with-us">
+<h3>LEARN 3000 WORDS with NEWS IN LEVELS</h3>
+<p>News in Levels is designed to teach you 3000 words in English. Please follow the instructions<br />
+below.</p>
+    </div>
+
+    <section class="how-improve-english nil-howto" aria-labelledby="nil-howto-title"><h3 id="nil-howto-title">How to improve your English with News in Levels</h3><ol class="nil-howto-list"><li class="nil-howto-item"><span class="nil-howto-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="8" y="2.5" width="8" height="4" rx="1.2"/><path d="M16 4.5h1.5A2.5 2.5 0 0 1 20 7v12.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5V7a2.5 2.5 0 0 1 2.5-2.5H8"/><path d="m8.5 14 2.5 2.5 4.5-5"/></svg></span><div class="nil-howto-body"><h4>Test</h4><ol class="nil-howto-steps"><li>Do the vocabulary test at <a href="https://testlanguages.com/?utm_source=manual" target="_blank" rel="noopener">Test Languages</a>.</li><li>Choose your level: <strong>Level 1</strong> if you know up to 1,000 words, <strong>Level 2</strong> if you know 1,000&ndash;2,000 words and <strong>Level 3</strong> if you know 2,000&ndash;3,000 words.</li></ol></div></li><li class="nil-howto-item"><span class="nil-howto-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 7.5c-1.6-1.8-4.4-2.6-9-2.5v13c4.6-.1 7.4.7 9 2.5 1.6-1.8 4.4-2.6 9-2.5V5c-4.6-.1-7.4.7-9 2.5z"/><path d="M12 7.5V20.5"/></svg></span><div class="nil-howto-body"><h4>Reading</h4><ol class="nil-howto-steps"><li>Read two news articles every day.</li><li>Read the news articles from the day before and check if you remember all new words.</li></ol></div></li><li class="nil-howto-item"><span class="nil-howto-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13.5" width="4.5" height="7" rx="1.8"/><rect x="16.5" y="13.5" width="4.5" height="7" rx="1.8"/></svg></span><div class="nil-howto-body"><h4>Listening</h4><ol class="nil-howto-steps"><li>Listen to the news from today and read the text at the same time. The sentence you hear is highlighted.</li><li>Then listen to the news from today without reading the text.</li></ol></div></li><li class="nil-howto-item"><span class="nil-howto-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M4 20h4.5L19 9.5a2.1 2.1 0 0 0-3-3L5.5 17 4 20z"/><path d="m14.5 8 2.5 2.5"/><path d="M13 20h7"/></svg></span><div class="nil-howto-body"><h4>Writing</h4><ol class="nil-howto-steps"><li>Answer the question under today&rsquo;s news. Sign in and write your answer in the discussion under the article.</li></ol></div></li><li class="nil-howto-item"><span class="nil-howto-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M20 14.5a2.5 2.5 0 0 1-2.5 2.5H9l-5 4V6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5z"/><path d="M8.5 9h7"/><path d="M8.5 12.5h4.5"/></svg></span><div class="nil-howto-body"><h4>Speaking</h4><ol class="nil-howto-steps"><li>Choose one person from our <a href="https://www.speakinlevels.com" target="_blank" rel="nofollow noopener">Conversation section</a>.</li><li>Talk with this person. You can answer questions from <a href="https://www.speakinlevels.com/what-to-talk-about/" target="_blank" rel="noopener">Speak in Levels</a>.</li></ol></div></li></ol><p class="nil-howto-credit">Stock images by <a href="https://depositphotos.com/" target="_blank" rel="nofollow noopener">Depositphotos</a></p></section>
+                    </div>
+
+                </div>
+
+                <div class="col-md-4">
+
+              <aside class="sidebar">
+   <div id="search-4" class="widget widget_search"><form role="search" method="get" id="searchform" class="searchform" action="https://www.newsinlevels.com/">
+				<div>
+					<label class="screen-reader-text" for="s">Search for:</label>
+					<input type="text" value="" name="s" id="s" />
+					<input type="submit" id="searchsubmit" value="Search" />
+				</div>
+			</form></div><div id="text-8" class="widget widget_text">			<div class="textwidget"><div style="padding:10px"><p style="text-align: center;"><strong><span style="color:#006699;"><span style="font-size: 18px;"><span style="line-height: 21px;">Get the App</span></span></span></strong></p>
+<p style="text-align: center">
+	<a href="https://apps.apple.com/us/app/english-news-in-levels/id1044945336" target="_blank"><picture class="grow">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/images/Apps_App_Store.png.avif"/>
+<img alt="" src="https://www.newsinlevels.com/wp-content/uploads/images/Apps_App_Store.png"/>
+</picture>
+</a></p><p>&nbsp;</p>
+	<p style="text-align: center">
+		<a href="https://play.google.com/store/apps/details?id=com.newsinlevels" target="_blank"><picture class="grow">
+<source type="image/avif" srcset="https://www.newsinlevels.com/wp-content/uploads/images/Apps_Google_play.png.avif"/>
+<img alt="" src="https://www.newsinlevels.com/wp-content/uploads/images/Apps_Google_play.png"/>
+</picture>
+</a></div></div>
+		</div><div id="custom_html-16" class="widget_text widget widget_custom_html"><div class="textwidget custom-html-widget"><div id="c5c427ac57bcc745b4ee137b052cf6bc7"><div  class="newsi-2ae07aa4fc35eea74bb62c8185e8865b newsi-news-in-levels-1" id="newsi-2ae07aa4fc35eea74bb62c8185e8865b"></div></div></div></div></aside>
+ 
+
+              </div>
+
+            </div>
+
+        </div>  
+
+    </div>
+
+</main>
+<footer class="main-footer">
+  <div class="container">
+      <div class="row">
+          <div class="col-sm-4">
+              <div class="footer-copyright">
+                <p style="text-align: center;">© <span class="nil-year">2026</span>, All rights reserved.</p>
+                </div>
+            </div>
+            <div class="col-sm-2">
+              <div class="social-links">
+              <ul>
+                            <li class="facebook"><a href="https://www.facebook.com/newsinlevels/" target="_blank"><i class="fa fa-facebook" aria-hidden="true"></i></a></li>
+                                                                                                            <li class="rss"><a href="https://www.newsinlevels.com/feed" target="_blank"><i class="fa fa-rss" aria-hidden="true"></i></a></li>
+                              </ul>
+                </div>
+            </div>
+            <div class="col-sm-6">
+              <div class="footer-legal">
+                  <ul>
+               <li id="menu-item-33064" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-33064"><a target="_blank" href="https://www.englishinlevels.com/wp-content/uploads/2026/02/About_Us_English_in_Levels.pdf">About Us</a></li>
+<li id="menu-item-33065" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-33065"><a target="_blank" href="https://www.englishinlevels.com/wp-content/uploads/2026/02/Cookies_Policy_English_in_Levels.pdf">Cookies Policy</a></li>
+<li id="menu-item-33066" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-33066"><a target="_blank" href="https://www.englishinlevels.com/wp-content/uploads/2026/02/Privacy_Policy_English_in_Levels.pdf">Privacy Policy</a></li>
+<li id="menu-item-33067" class="menu-item menu-item-type-custom menu-item-object-custom menu-item-33067"><a target="_blank" href="https://www.englishinlevels.com/wp-content/uploads/2026/02/Terms_and_Conditions_English_in_Levels.pdf">Terms and Conditions</a></li>
+<li id="menu-item-9905" class="menu-item menu-item-type-post_type menu-item-object-page menu-item-9905"><a href="https://www.newsinlevels.com/contact/">Contact</a></li>
+					  
+								  
+					  
+					  
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+</footer>
+<script type="rocketlazyloadscript" data-rocket-type='text/javascript'>
+/* <![CDATA[ */
+var advancedAds = {"adHealthNotice":{"enabled":true,"pattern":"AdSense fallback was loaded for empty AdSense ad \"[ad_title]\""},"blogId":"1","privacy":{"consent-method":"","custom-cookie-name":"","custom-cookie-value":"","enabled":false,"state":"not_needed"},"frontendPrefix":"newsi-"};
+
+/* ]]> */
+</script>
+<script type="rocketlazyloadscript">window.advanced_ads_check_adblocker=function(){let t=[],e=null;function n(t){(window.requestAnimationFrame||window.mozRequestAnimationFrame||window.webkitRequestAnimationFrame||function(t){return setTimeout(t,16)}).call(window,t)}return n(function(){const o=document.createElement("div");o.innerHTML="&nbsp;",o.setAttribute("class","ad_unit ad-unit text-ad text_ad pub_300x250"),o.setAttribute("style","width: 1px !important; height: 1px !important; position: absolute !important; left: 0px !important; top: 0px !important; overflow: hidden !important;"),document.body.appendChild(o),n(function(){const n=window.getComputedStyle?.(o),i=n?.getPropertyValue("-moz-binding");e=n&&"none"===n.getPropertyValue("display")||"string"==typeof i&&-1!==i.indexOf("about:"),o.remove();for(let n=0,o=t.length;n<o;n++)t[n](e);t=[]})}),function(n){"undefined"==typeof advanced_ads_adblocker_test&&(e=!0),null!==e?n(e):t.push(n)}}();</script><script type="speculationrules">
+{"prefetch":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/wp-*.php","/wp-admin/*","/wp-content/uploads/*","/wp-content/*","/wp-content/plugins/*","/wp-content/themes/newsin/*","/*\\?(.+)"]}},{"not":{"selector_matches":"a[rel~=\"nofollow\"]"}},{"not":{"selector_matches":".no-prefetch, .no-prefetch a"}}]},"eagerness":"conservative"}]}
+</script>
+<script id="dil-comments-js-extra">
+var DILC = {"ajaxUrl":"https://www.newsinlevels.com/wp-admin/admin-ajax.php","firebase":{"apiKey":"AIzaSyDs51tyNwTZvUJahntk9fFzqQ9vYrA9hpM","authDomain":"news-in-levels-d93fd.firebaseapp.com","projectId":"news-in-levels-d93fd","appId":"1:658624184706:web:a46cbdba64524d0779cf9b"},"sdk":"https://www.gstatic.com/firebasejs/11.0.2/","providers":{"google":true,"apple":false},"maxLength":"1000"};
+//# sourceURL=dil-comments-js-extra
+</script>
+<script data-minify="1" id="dil-comments-js" src="https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/nil-comments/assets/comments.js?ver=1796077429" defer></script>
+<script type="rocketlazyloadscript" id="tl-popup-js-before">
+window.TLP_CONFIG={"url":"https:\/\/www.testlanguages.com\/?utm_source=popup-newsinlevels","delay":15,"minViews":1,"daysClosed":90,"daysClicked":365,"adSelectors":"","color":"","mobile":false,"stat":"https:\/\/www.newsinlevels.com\/wp-admin\/admin-ajax.php","words":["house","wild","survive","shelter","elbow","peel"],"t":{"title":"How many English words do you know?","text":"Free vocabulary test. About 3 minutes. No registration.","tryLabel":"Do you know these words? Tap them.","button":"Start the free test","levels":"Then you will know if <strong>Level 1, 2 or 3<\/strong> is best for you.","later":"Not now","close":"Close","score":"You know {n} of {total} words. And in total?"}};
+//# sourceURL=tl-popup-js-before
+</script>
+<script type="rocketlazyloadscript" data-minify="1" data-wp-strategy="defer" defer id="tl-popup-js" data-rocket-src="https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/tl-popup/assets/tl-popup.js?ver=1796077429"></script>
+<script type="rocketlazyloadscript" id="rocket-browser-checker-js-after">
+"use strict";var _createClass=function(){function defineProperties(target,props){for(var i=0;i<props.length;i++){var descriptor=props[i];descriptor.enumerable=descriptor.enumerable||!1,descriptor.configurable=!0,"value"in descriptor&&(descriptor.writable=!0),Object.defineProperty(target,descriptor.key,descriptor)}}return function(Constructor,protoProps,staticProps){return protoProps&&defineProperties(Constructor.prototype,protoProps),staticProps&&defineProperties(Constructor,staticProps),Constructor}}();function _classCallCheck(instance,Constructor){if(!(instance instanceof Constructor))throw new TypeError("Cannot call a class as a function")}var RocketBrowserCompatibilityChecker=function(){function RocketBrowserCompatibilityChecker(options){_classCallCheck(this,RocketBrowserCompatibilityChecker),this.passiveSupported=!1,this._checkPassiveOption(this),this.options=!!this.passiveSupported&&options}return _createClass(RocketBrowserCompatibilityChecker,[{key:"_checkPassiveOption",value:function(self){try{var options={get passive(){return!(self.passiveSupported=!0)}};window.addEventListener("test",null,options),window.removeEventListener("test",null,options)}catch(err){self.passiveSupported=!1}}},{key:"initRequestIdleCallback",value:function(){!1 in window&&(window.requestIdleCallback=function(cb){var start=Date.now();return setTimeout(function(){cb({didTimeout:!1,timeRemaining:function(){return Math.max(0,50-(Date.now()-start))}})},1)}),!1 in window&&(window.cancelIdleCallback=function(id){return clearTimeout(id)})}},{key:"isDataSaverModeOn",value:function(){return"connection"in navigator&&!0===navigator.connection.saveData}},{key:"supportsLinkPrefetch",value:function(){var elem=document.createElement("link");return elem.relList&&elem.relList.supports&&elem.relList.supports("prefetch")&&window.IntersectionObserver&&"isIntersecting"in IntersectionObserverEntry.prototype}},{key:"isSlowConnection",value:function(){return"connection"in navigator&&"effectiveType"in navigator.connection&&("2g"===navigator.connection.effectiveType||"slow-2g"===navigator.connection.effectiveType)}}]),RocketBrowserCompatibilityChecker}();
+//# sourceURL=rocket-browser-checker-js-after
+</script>
+<script id="rocket-preload-links-js-extra">
+var RocketPreloadLinksConfig = {"excludeUris":"/(?:.+/)?feed(?:/(?:.+/?)?)?$|/(?:.+/)?embed/|/(index.php/)?(.*)wp-json(/.*|$)|/refer/|/go/|/recommend/|/recommends/","usesTrailingSlash":"1","imageExt":"jpg|jpeg|gif|png|tiff|bmp|webp|avif|pdf|doc|docx|xls|xlsx|php","fileExt":"jpg|jpeg|gif|png|tiff|bmp|webp|avif|pdf|doc|docx|xls|xlsx|php|html|htm","siteUrl":"https://www.newsinlevels.com","onHoverDelay":"100","rateThrottle":"3"};
+//# sourceURL=rocket-preload-links-js-extra
+</script>
+<script type="rocketlazyloadscript" id="rocket-preload-links-js-after">
+(function() {
+"use strict";var r="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e},e=function(){function i(e,t){for(var n=0;n<t.length;n++){var i=t[n];i.enumerable=i.enumerable||!1,i.configurable=!0,"value"in i&&(i.writable=!0),Object.defineProperty(e,i.key,i)}}return function(e,t,n){return t&&i(e.prototype,t),n&&i(e,n),e}}();function i(e,t){if(!(e instanceof t))throw new TypeError("Cannot call a class as a function")}var t=function(){function n(e,t){i(this,n),this.browser=e,this.config=t,this.options=this.browser.options,this.prefetched=new Set,this.eventTime=null,this.threshold=1111,this.numOnHover=0}return e(n,[{key:"init",value:function(){!this.browser.supportsLinkPrefetch()||this.browser.isDataSaverModeOn()||this.browser.isSlowConnection()||(this.regex={excludeUris:RegExp(this.config.excludeUris,"i"),images:RegExp(".("+this.config.imageExt+")$","i"),fileExt:RegExp(".("+this.config.fileExt+")$","i")},this._initListeners(this))}},{key:"_initListeners",value:function(e){-1<this.config.onHoverDelay&&document.addEventListener("mouseover",e.listener.bind(e),e.listenerOptions),document.addEventListener("mousedown",e.listener.bind(e),e.listenerOptions),document.addEventListener("touchstart",e.listener.bind(e),e.listenerOptions)}},{key:"listener",value:function(e){var t=e.target.closest("a"),n=this._prepareUrl(t);if(null!==n)switch(e.type){case"mousedown":case"touchstart":this._addPrefetchLink(n);break;case"mouseover":this._earlyPrefetch(t,n,"mouseout")}}},{key:"_earlyPrefetch",value:function(t,e,n){var i=this,r=setTimeout(function(){if(r=null,0===i.numOnHover)setTimeout(function(){return i.numOnHover=0},1e3);else if(i.numOnHover>i.config.rateThrottle)return;i.numOnHover++,i._addPrefetchLink(e)},this.config.onHoverDelay);t.addEventListener(n,function e(){t.removeEventListener(n,e,{passive:!0}),null!==r&&(clearTimeout(r),r=null)},{passive:!0})}},{key:"_addPrefetchLink",value:function(i){return this.prefetched.add(i.href),new Promise(function(e,t){var n=document.createElement("link");n.rel="prefetch",n.href=i.href,n.onload=e,n.onerror=t,document.head.appendChild(n)}).catch(function(){})}},{key:"_prepareUrl",value:function(e){if(null===e||"object"!==(void 0===e?"undefined":r(e))||!1 in e||-1===["http:","https:"].indexOf(e.protocol))return null;var t=e.href.substring(0,this.config.siteUrl.length),n=this._getPathname(e.href,t),i={original:e.href,protocol:e.protocol,origin:t,pathname:n,href:t+n};return this._isLinkOk(i)?i:null}},{key:"_getPathname",value:function(e,t){var n=t?e.substring(this.config.siteUrl.length):e;return n.startsWith("/")||(n="/"+n),this._shouldAddTrailingSlash(n)?n+"/":n}},{key:"_shouldAddTrailingSlash",value:function(e){return this.config.usesTrailingSlash&&!e.endsWith("/")&&!this.regex.fileExt.test(e)}},{key:"_isLinkOk",value:function(e){return null!==e&&"object"===(void 0===e?"undefined":r(e))&&(!this.prefetched.has(e.href)&&e.origin===this.config.siteUrl&&-1===e.href.indexOf("?")&&-1===e.href.indexOf("#")&&!this.regex.excludeUris.test(e.href)&&!this.regex.images.test(e.href))}}],[{key:"run",value:function(){"undefined"!=typeof RocketPreloadLinksConfig&&new n(new RocketBrowserCompatibilityChecker({capture:!0,passive:!0}),RocketPreloadLinksConfig).init()}}]),n}();t.run();
+}());
+
+//# sourceURL=rocket-preload-links-js-after
+</script>
+<script type="rocketlazyloadscript" id="jquery-flexslider-js" data-rocket-src="https://www.newsinlevels.com/wp-content/themes/newsin/js/jquery-1.12.3.min.js" defer></script>
+<script type="rocketlazyloadscript" id="bootstrap-js" data-rocket-src="https://www.newsinlevels.com/wp-content/themes/newsin/js/bootstrap.min.js" defer></script>
+<script type="rocketlazyloadscript" id="master-js" data-rocket-src="https://www.newsinlevels.com/wp-content/themes/newsin/js/script.js" defer></script>
+<script type="rocketlazyloadscript" id="fancybox-purify-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/easy-fancybox/vendor/purify.min.js?ver=7.1.5" defer></script>
+<script id="jquery-fancybox-js-extra">window.addEventListener('DOMContentLoaded', function() {
+var efb_i18n = {"close":"Close","next":"Next","prev":"Previous","startSlideshow":"Start slideshow","toggleSize":"Toggle size"};
+//# sourceURL=jquery-fancybox-js-extra
+});</script>
+<script type="rocketlazyloadscript" id="jquery-fancybox-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/easy-fancybox/fancybox/1.5.4/jquery.fancybox.min.js?ver=7.1.5" defer></script>
+<script type="rocketlazyloadscript" id="jquery-fancybox-js-after">window.addEventListener('DOMContentLoaded', function() {
+var fb_timeout, fb_opts={'autoScale':true,'showCloseButton':true,'margin':20,'pixelRatio':'false','centerOnScroll':true,'enableEscapeButton':true,'overlayShow':true,'hideOnOverlayClick':true,'minViewportWidth':320,'minVpHeight':320,'disableCoreLightbox':'true','enableBlockControls':'true','fancybox_openBlockControls':'true' };
+if(typeof easy_fancybox_handler==='undefined'){
+var easy_fancybox_handler=function(){
+jQuery([".nolightbox","a.wp-block-file__button","a.pin-it-button","a[href*='pinterest.com\/pin\/create']","a[href*='facebook.com\/share']","a[href*='twitter.com\/share']"].join(',')).addClass('nofancybox');
+jQuery('a.fancybox-close').on('click',function(e){e.preventDefault();jQuery.fancybox.close()});
+/* IMG */
+						var unlinkedImageBlocks=jQuery(".wp-block-image > img:not(.nofancybox,figure.nofancybox>img)");
+						unlinkedImageBlocks.wrap(function() {
+							var href = jQuery( this ).attr( "src" );
+							return jQuery( "<a></a>" ).attr( "href", href );
+						});
+var fb_IMG_select=jQuery('a[href*=".jpg" i]:not(.nofancybox,li.nofancybox>a,figure.nofancybox>a),area[href*=".jpg" i]:not(.nofancybox),a[href*=".jpeg" i]:not(.nofancybox,li.nofancybox>a,figure.nofancybox>a),area[href*=".jpeg" i]:not(.nofancybox),a[href*=".png" i]:not(.nofancybox,li.nofancybox>a,figure.nofancybox>a),area[href*=".png" i]:not(.nofancybox)');
+fb_IMG_select.addClass('fancybox image');
+var fb_IMG_sections=jQuery('.gallery,.wp-block-gallery,.tiled-gallery,.wp-block-jetpack-tiled-gallery,.ngg-galleryoverview,.ngg-imagebrowser,.nextgen_pro_blog_gallery,.nextgen_pro_film,.nextgen_pro_horizontal_filmstrip,.ngg-pro-masonry-wrapper,.ngg-pro-mosaic-container,.nextgen_pro_sidescroll,.nextgen_pro_slideshow,.nextgen_pro_thumbnail_grid,.tiled-gallery');
+fb_IMG_sections.each(function(){jQuery(this).find(fb_IMG_select).attr('rel','gallery-'+fb_IMG_sections.index(this));});
+jQuery('a.fancybox,area.fancybox,.fancybox>a').each(function(){jQuery(this).fancybox(jQuery.extend(true,{},fb_opts,{'transition':'elastic','transitionIn':'elastic','easingIn':'easeOutBack','transitionOut':'elastic','easingOut':'easeInBack','opacity':false,'hideOnContentClick':false,'titleShow':true,'titlePosition':'over','titleFromAlt':true,'showNavArrows':true,'enableKeyboardNav':true,'cyclic':false,'mouseWheel':'true'}))});
+};};
+jQuery(easy_fancybox_handler);jQuery(document).on('post-load',easy_fancybox_handler);
+
+//# sourceURL=jquery-fancybox-js-after
+});</script>
+<script type="rocketlazyloadscript" id="jquery-easing-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/easy-fancybox/vendor/jquery.easing.min.js?ver=1.4.1" defer></script>
+<script type="rocketlazyloadscript" id="jquery-mousewheel-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/easy-fancybox/vendor/jquery.mousewheel.min.js?ver=3.1.13" defer></script>
+<script type="rocketlazyloadscript" id="advanced-ads-find-adblocker-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/advanced-ads/admin/assets/js/advertisement.js" defer></script>
+<script id="q2w3_fixed_widget-js-extra">
+var q2w3_sidebar_options = [{"sidebar":"home-widg","use_sticky_position":false,"margin_top":0,"margin_bottom":0,"stop_elements_selectors":"","screen_max_width":0,"screen_max_height":0,"widgets":["#text-8"]}];
+//# sourceURL=q2w3_fixed_widget-js-extra
+</script>
+<script type="rocketlazyloadscript" id="q2w3_fixed_widget-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/q2w3-fixed-widget/js/frontend.min.js?ver=6.2.3" defer></script>
+<script id="advanced-ads-pro-main-js-extra">
+var advanced_ads_cookies = {"cookie_path":"/","cookie_domain":""};
+var advadsCfpInfo = {"cfpExpHours":"3","cfpClickLimit":"3","cfpBan":"7","cfpPath":"","cfpDomain":"www.newsinlevels.com","cfpEnabled":""};
+//# sourceURL=advanced-ads-pro-main-js-extra
+</script>
+<script type="rocketlazyloadscript" id="advanced-ads-pro-main-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/advanced-ads-pro/assets/dist/advanced-ads-pro.js?ver=7.1.5" defer></script>
+<script type="rocketlazyloadscript" id="advanced-ads-pro/postscribe-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/advanced-ads-pro/assets/js/postscribe.js?ver=3.0.12" defer></script>
+<script id="advanced-ads-pro/cache_busting-js-extra">
+var advanced_ads_pro_ajax_object = {"ajax_url":"https://www.newsinlevels.com/wp-admin/admin-ajax.php","lazy_load_module_enabled":"","lazy_load":{"default_offset":0,"offsets":[]},"moveintohidden":"","wp_timezone_offset":"3600","the_id":"26486","is_singular":"1"};
+var advanced_ads_responsive = {"reload_on_resize":"0"};
+//# sourceURL=advanced-ads-pro%2Fcache_busting-js-extra
+</script>
+<script type="rocketlazyloadscript" id="advanced-ads-pro/cache_busting-js" data-rocket-src="https://www.newsinlevels.com/wp-content/plugins/advanced-ads-pro/assets/dist/front.js?ver=3.0.12" defer></script>
+<script type="rocketlazyloadscript" data-minify="1" id="nil-words-js" data-rocket-src="https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/nil-modern/words.js?ver=1796077429" defer></script>
+<!--noptimize--><script type="rocketlazyloadscript">window.advads_admin_bar_items = [{"title":"News in Levels 1","type":"placement","count":1},{"title":"News in Levels 1","type":"ad","count":0}];</script><!--/noptimize--><!--noptimize--><script type="rocketlazyloadscript">window.addEventListener('DOMContentLoaded', function() {window.advads_passive_placements = {"32544_1":{"elementid":["newsi-2ae07aa4fc35eea74bb62c8185e8865b"],"ads":{"29488":{"id":29488,"title":"News in Levels 1","expiry_date":0,"visitors":[{"type":"mobile","value":["mobile","tablet"]},{"type":"mobile","value":["mobile","tablet"],"connector":"and"}],"content":"<div id=\"newsi-1184651748\" class=\"gas_fallback-ad_29488--placement_32544\" role=\"region\" aria-label=\"Advertisements\"><script async src=\"\/\/pagead2.googlesyndication.com\/pagead\/js\/adsbygoogle.js?client=ca-pub-2908595857799595\" crossorigin=\"anonymous\"><\/script><ins class=\"adsbygoogle\" style=\"display:inline-block;width:300px;height:250px;\" data-ad-client=\"ca-pub-2908595857799595\" data-ad-slot=\"3056271852\"><\/ins>\n<script> \n(adsbygoogle = window.adsbygoogle || []).push({}); \n<\/script>\n<\/div>","once_per_page":0,"debugmode":false,"blog_id":1,"type":"adsense","position":"none","day_indexes":false,"privacy":{"ignore":false,"needs_consent":false}}},"type":"ad","id":29488,"placement_info":{"id":"32544","title":"News in Levels 1","content":"New placement content goes here","type":"custom_position","slug":"news-in-levels-1","status":"publish","item":"ad_29488","display":[],"visitors":[{"type":"mobile","value":["mobile","tablet"]}],"ad_label":"default","placement_position":"","item_adblocker":"","cache-busting":"auto","pro_custom_element":"","pro_custom_position":"insertBefore","inject_by":"container_id","container_id":"#c5c427ac57bcc745b4ee137b052cf6bc7","inline-css":"","cache_busting_empty":"0"},"test_id":null,"inject_before":[""]}};
+( window.advanced_ads_ready || jQuery( document ).ready ).call( null, function() {if ( !window.advanced_ads_pro ) {console.log("Advanced Ads Pro: cache-busting can not be initialized");} });});</script><!--/noptimize--><!-- start Simple Custom CSS and JS -->
+<script type="rocketlazyloadscript" data-minify="1" data-cfasync="false" async data-rocket-src="https://www.newsinlevels.com/wp-content/cache/min/1/1025793/77843/ramp.js?ver=1796077430"></script><!-- end Simple Custom CSS and JS -->
+<!-- start Simple Custom CSS and JS -->
+<!-- Google tag (gtag.js) -->
+<script type="rocketlazyloadscript" async data-rocket-src="https://www.googletagmanager.com/gtag/js?id=G-ST4FSFRJT5"></script>
+<script type="rocketlazyloadscript">
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+
+  gtag('config', 'G-ST4FSFRJT5');
+</script><!-- end Simple Custom CSS and JS -->
+<style>:root{--ra-bg:#E7ECFF}</style>
+<link data-minify="1" rel="stylesheet" href="https://www.newsinlevels.com/wp-content/cache/min/1/wp-content/plugins/nil-modern/read-along/read-along.css?ver=1796077430">
+<script nowprocket data-no-minify="1" src="https://w.soundcloud.com/player/api.js" defer></script>
+<script nowprocket data-no-minify="1" src="https://www.newsinlevels.com/wp-content/plugins/nil-modern/read-along/read-along.js?v=1795872567" defer></script>
+<script type="rocketlazyloadscript">(function(){var y=String(new Date().getFullYear());document.querySelectorAll(".nil-year").forEach(function(e){if(+y>+e.textContent)e.textContent=y;});})();</script>
+<!--noptimize--><script type="rocketlazyloadscript">!function(){window.advanced_ads_ready_queue=window.advanced_ads_ready_queue||[],advanced_ads_ready_queue.push=window.advanced_ads_ready;for(var d=0,a=advanced_ads_ready_queue.length;d<a;d++)advanced_ads_ready(advanced_ads_ready_queue[d])}();</script><!--/noptimize--><script type="rocketlazyloadscript" data-rocket-type="text/javascript">
+  window._taboola = window._taboola || [];
+  _taboola.push({flush: true});
+</script>
+<script>var rocket_lcp_data = {"ajax_url":"https:\/\/www.newsinlevels.com\/wp-admin\/admin-ajax.php","nonce":"9ebd7eda6e","url":"https:\/\/www.newsinlevels.com\/products\/people-trash-many-clothes-level-1","is_mobile":false,"elements":"img, video, picture, p, main, div, li, svg, section, header","width_threshold":1600,"height_threshold":700,"delay":500,"debug":null}</script><script data-name="wpr-lcp-beacon" src='https://www.newsinlevels.com/wp-content/plugins/wp-rocket/assets/js/lcp-beacon.min.js' async></script></body>
+</html>
+<!-- This website is like a Rocket, isn't it? Performance optimized by WP Rocket. Learn more: https://wp-rocket.me - Debug: cached@1796245576 -->
