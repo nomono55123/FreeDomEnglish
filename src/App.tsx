@@ -4,9 +4,33 @@ import { GEMINI_MODELS } from './lib/geminiModels';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
 import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
 import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
+import { validateArticleQuality } from './lib/articleQuality';
+import {
+  type FetchedHistoryEntry,
+  isAlreadySeenArticle,
+  isSimilarTopicTitle,
+  recordFetchedHistory,
+} from './lib/articleDedupe';
+import {
+  sortArticles,
+  pruneExpiredUnstarredArticles,
+  getRemainingDays,
+} from './lib/articleSort';
+import {
+  type QuizQuestion,
+  buildQuizPrompt,
+  parseQuizResponse,
+  scoreQuiz,
+} from './lib/comprehensionQuiz';
+import {
+  accountScope,
+  scopedStorageKey,
+  cleanPendingVocabMeaning,
+} from './lib/accountStorage';
 import {
   Play,
   Pause,
+  Square,
   SkipBack,
   Lightbulb,
   Star,
@@ -30,6 +54,10 @@ import {
   Pencil,
   Trash2,
   Check,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
 } from 'lucide-react';
 import {
   INITIAL_ARTICLES,
@@ -210,50 +238,145 @@ const difficultyBadgeClass = (level: DifficultyLevel) => {
 
 const SYNC_POLL_INTERVAL_MS = 30_000;
 const PULL_THROTTLE_MS = 5_000;
+const DEFAULT_USER_NOTES: Record<string, string> = {
+  'art-1': '其實就是不要把生活排太滿，每天留一點純粹發呆的時間，大腦才不會過勞。',
+};
+
+type AuthSession = { username: string; token: string; isGuest?: boolean };
+
+const readStoredAuthSession = (): AuthSession | null => {
+  try {
+    const saved = localStorage.getItem('hydrogen_auth_session');
+    return saved ? JSON.parse(saved) : null;
+  } catch {
+    return null;
+  }
+};
+
+const safeJsonParse = <T,>(raw: string | null, fallback: T): T => {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+const migrateLegacyStorageOnce = (scope: string) => {
+  if (scope === '__anon__' || localStorage.getItem('hydrogen_legacy_migrated_v1')) return;
+  try {
+    if (!localStorage.getItem(scopedStorageKey(scope, 'articles'))) {
+      const legacyPairs: [string, string][] = [
+        ['hydrogen_articles', 'articles'],
+        ['hydrogen_vocab', 'vocab'],
+        ['hydrogen_captures', 'captures'],
+        ['hydrogen_notes', 'notes'],
+        ['hydrogen_queue_v1', 'queue'],
+        ['hydrogen_last_deleted_at', 'last_deleted_at'],
+        ['hydrogen_deleted_vocab_v1', 'deleted_vocab'],
+      ];
+      for (const [oldKey, newName] of legacyPairs) {
+        const val = localStorage.getItem(oldKey);
+        if (val !== null) localStorage.setItem(scopedStorageKey(scope, newName), val);
+      }
+    }
+    localStorage.setItem('hydrogen_legacy_migrated_v1', '1');
+  } catch {
+    // 忽略儲存空間錯誤
+  }
+};
+
+const normalizeArticleList = (rawArticles: Article[]): Article[] =>
+  rawArticles.map((a) => ({
+    ...a,
+    level: normalizeDifficultyBadge(a.level, a.sentences || []),
+    topic: inferTopicFromArticle(a),
+  })) as Article[];
+
+const loadScopedAccountData = (session: AuthSession | null) => {
+  if (!session) {
+    return {
+      articles: normalizeArticleList(INITIAL_ARTICLES),
+      vocabList: INITIAL_VOCAB,
+      capturedIds: ['s2'],
+      userNotes: { ...DEFAULT_USER_NOTES },
+      queueIds: [] as string[],
+      fetchedHistory: [] as FetchedHistoryEntry[],
+      quizAnswers: {} as Record<string, Record<number, number>>,
+    };
+  }
+  const scope = accountScope(session);
+  migrateLegacyStorageOnce(scope);
+
+  const rawArticles = safeJsonParse<Article[]>(
+    localStorage.getItem(scopedStorageKey(scope, 'articles')),
+    INITIAL_ARTICLES
+  );
+  const { kept, removed } = pruneExpiredUnstarredArticles(normalizeArticleList(rawArticles));
+  let fetchedHistory = safeJsonParse<FetchedHistoryEntry[]>(
+    localStorage.getItem(scopedStorageKey(scope, 'fetched_history')),
+    []
+  );
+  for (const r of removed) {
+    fetchedHistory = recordFetchedHistory(fetchedHistory, {
+      url: r.sourceUrl,
+      title: r.titleEn || r.title,
+    });
+  }
+
+  return {
+    articles: sortArticles(kept, 'newest'),
+    vocabList: safeJsonParse<VocabItem[]>(
+      localStorage.getItem(scopedStorageKey(scope, 'vocab')),
+      INITIAL_VOCAB
+    ),
+    capturedIds: safeJsonParse<string[]>(
+      localStorage.getItem(scopedStorageKey(scope, 'captures')),
+      ['s2']
+    ),
+    userNotes: safeJsonParse<Record<string, string>>(
+      localStorage.getItem(scopedStorageKey(scope, 'notes')),
+      { ...DEFAULT_USER_NOTES }
+    ),
+    queueIds: safeJsonParse<string[]>(
+      localStorage.getItem(scopedStorageKey(scope, 'queue')),
+      []
+    ),
+    fetchedHistory,
+    quizAnswers: safeJsonParse<Record<string, Record<number, number>>>(
+      localStorage.getItem(scopedStorageKey(scope, 'quiz_answers')),
+      {}
+    ),
+  };
+};
 
 export default function App() {
-  const [articles, setArticles] = useState<Article[]>(() => {
-    const saved = localStorage.getItem('hydrogen_articles');
-    const base: Article[] = saved ? JSON.parse(saved) : INITIAL_ARTICLES;
-    return base.map((a) => ({
-      ...a,
-      level: normalizeDifficultyBadge(a.level, a.sentences || []),
-      topic: inferTopicFromArticle(a),
-    })) as Article[];
+  const [bootstrap] = useState(() => {
+    const session = readStoredAuthSession();
+    return {
+      session,
+      data: loadScopedAccountData(session),
+    };
   });
-  const [vocabList, setVocabList] = useState<VocabItem[]>(() => {
-    const saved = localStorage.getItem('hydrogen_vocab');
-    return saved ? JSON.parse(saved) : INITIAL_VOCAB;
-  });
-  const [capturedIds, setCapturedIds] = useState<string[]>(() => {
-    const saved = localStorage.getItem('hydrogen_captures');
-    return saved ? JSON.parse(saved) : ['s2'];
-  });
-  const [userNotes, setUserNotes] = useState<Record<string, string>>(() => {
-    const saved = localStorage.getItem('hydrogen_notes');
-    return saved
-      ? JSON.parse(saved)
-      : {
-          'art-1': '其實就是不要把生活排太滿，每天留一點純粹發呆的時間，大腦才不會過勞。',
-        };
-  });
+  const initialData = bootstrap.data;
+
+  const [authSession, setAuthSession] = useState<AuthSession | null>(bootstrap.session);
+  const [articles, setArticles] = useState<Article[]>(initialData.articles);
+  const [vocabList, setVocabList] = useState<VocabItem[]>(initialData.vocabList);
+  const [capturedIds, setCapturedIds] = useState<string[]>(initialData.capturedIds);
+  const [userNotes, setUserNotes] = useState<Record<string, string>>(initialData.userNotes);
+  const [queueIds, setQueueIds] = useState<string[]>(initialData.queueIds);
+  const [fetchedHistory, setFetchedHistory] = useState<FetchedHistoryEntry[]>(initialData.fetchedHistory);
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, Record<number, number>>>(initialData.quizAnswers);
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
 
-  const [authSession, setAuthSession] = useState<{ username: string; token: string; isGuest?: boolean } | null>(() => {
-    try {
-      const saved = localStorage.getItem('hydrogen_auth_session');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
   const [authUsernameInput, setAuthUsernameInput] = useState('');
   const [authPasswordInput, setAuthPasswordInput] = useState('');
   const [authErrorMsg, setAuthErrorMsg] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabType>('player');
-  const [currentArticleId, setCurrentArticleId] = useState<string>(articles[0]?.id || 'art-1');
+  const [currentArticleId, setCurrentArticleId] = useState<string>(initialData.articles[0]?.id || 'art-1');
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
@@ -262,10 +385,11 @@ export default function App() {
   const [speechRate, setSpeechRate] = useState<number>(0.8);
   const [pauseGap, setPauseGap] = useState<number>(1.2);
 
-  // 書庫雙軸篩選：難度（All / Easy / Med / Hard）與興趣主題（All / 四大主題）
+  // 書庫雙軸篩選與排序
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'starred' | 'queue'>('all');
   const [levelFilter, setLevelFilter] = useState<'all' | DifficultyLevel>('all');
   const [topicFilter, setTopicFilter] = useState<'all' | TopicCategory>('all');
+  const [librarySortOrder, setLibrarySortOrder] = useState<'newest' | 'oldest'>('newest');
 
   const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
   const [editingTitleValue, setEditingTitleValue] = useState<string>('');
@@ -291,6 +415,9 @@ export default function App() {
   const [fetchingFeedUrl, setFetchingFeedUrl] = useState<string | null>(null);
 
   const [isRecordingNote, setIsRecordingNote] = useState(false);
+  const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
+  const [showSkeletonBox, setShowSkeletonBox] = useState(false);
+  const [showPersonalNoteBox, setShowPersonalNoteBox] = useState(false);
   const [showShadowingBar, setShowShadowingBar] = useState(false);
   const [isShadowing, setIsShadowing] = useState(false);
   const [shadowingResult, setShadowingResult] = useState<{
@@ -299,9 +426,11 @@ export default function App() {
     missedWords: string[];
   } | null>(null);
   const [audioQuizIndex, setAudioQuizIndex] = useState<number | null>(null);
+  const [audioQuizStatus, setAudioQuizStatus] = useState<'idle' | 'playing' | 'paused'>('idle');
 
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const audioQuizPosRef = useRef<number>(0);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
   const prevBtnTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
@@ -309,13 +438,50 @@ export default function App() {
   const isHydratedRef = useRef(false);
   const lastPushedKeyRef = useRef<string | null>(null);
   const lastPullAtRef = useRef(0);
+  const loadedScopeRef = useRef<string>(accountScope(bootstrap.session));
+  const activeUsernameRef = useRef<string | null>(
+    bootstrap.session && !bootstrap.session.isGuest ? bootstrap.session.username : null
+  );
+  const skipInitialPullForUserRef = useRef<string | null>(null);
 
+  const currentScope = accountScope(authSession);
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
   const currentSentence = currentArticle.sentences[currentIndex] || currentArticle.sentences[0];
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 2600);
+  };
+
+  const applyAccountDataToState = (
+    scope: string,
+    data: ReturnType<typeof loadScopedAccountData>,
+    persistToStorage = false
+  ) => {
+    loadedScopeRef.current = scope;
+    setArticles(data.articles);
+    setVocabList(data.vocabList);
+    setCapturedIds(data.capturedIds);
+    setUserNotes(data.userNotes);
+    setQueueIds(data.queueIds);
+    setFetchedHistory(data.fetchedHistory);
+    setQuizAnswers(data.quizAnswers);
+    setCurrentArticleId(data.articles[0]?.id || 'art-1');
+    setCurrentIndex(0);
+
+    if (persistToStorage && scope !== '__anon__') {
+      try {
+        localStorage.setItem(scopedStorageKey(scope, 'articles'), JSON.stringify(data.articles));
+        localStorage.setItem(scopedStorageKey(scope, 'vocab'), JSON.stringify(data.vocabList));
+        localStorage.setItem(scopedStorageKey(scope, 'captures'), JSON.stringify(data.capturedIds));
+        localStorage.setItem(scopedStorageKey(scope, 'notes'), JSON.stringify(data.userNotes));
+        localStorage.setItem(scopedStorageKey(scope, 'queue'), JSON.stringify(data.queueIds));
+        localStorage.setItem(scopedStorageKey(scope, 'fetched_history'), JSON.stringify(data.fetchedHistory));
+        localStorage.setItem(scopedStorageKey(scope, 'quiz_answers'), JSON.stringify(data.quizAnswers));
+      } catch {
+        // 忽略儲存空間錯誤
+      }
+    }
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -329,20 +495,23 @@ export default function App() {
     }
     setIsAuthSubmitting(true);
     try {
+      const cleanInitialPayload = {
+        articles: INITIAL_ARTICLES,
+        vocabList: INITIAL_VOCAB,
+        capturedIds: ['s2'],
+        userNotes: { ...DEFAULT_USER_NOTES },
+        fetchedHistory: [],
+        quizAnswers: {},
+        geminiKey: '',
+        lastDeletedAt: 0,
+      };
       const res = await fetch('/api/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: u,
           password: p,
-          initialPayload: {
-            articles,
-            vocabList,
-            capturedIds,
-            userNotes,
-            geminiKey,
-            lastDeletedAt: Number(localStorage.getItem('hydrogen_last_deleted_at') || '0'),
-          },
+          initialPayload: cleanInitialPayload,
         }),
       });
       const result = await res.json();
@@ -351,28 +520,64 @@ export default function App() {
         return;
       }
 
-      const sessionObj = { username: u, token: result.token };
-      localStorage.setItem('hydrogen_auth_session', JSON.stringify(sessionObj));
-      setAuthSession(sessionObj);
+      isHydratedRef.current = false;
+      lastPushedKeyRef.current = null;
+      lastPullAtRef.current = 0;
 
-      if (result.data && Array.isArray(result.data.articles) && result.data.articles.length > 0) {
-        const normalizedArts = result.data.articles.map((a: Article) => ({
-          ...a,
-          level: normalizeDifficultyBadge(a.level, a.sentences || []),
-          topic: inferTopicFromArticle(a),
-        }));
-        setArticles(normalizedArts);
-        localStorage.setItem('hydrogen_articles', JSON.stringify(normalizedArts));
-        setCurrentArticleId(normalizedArts[0].id);
-        if (Array.isArray(result.data.vocabList)) setVocabList(result.data.vocabList);
-        if (Array.isArray(result.data.capturedIds)) setCapturedIds(result.data.capturedIds);
-        if (result.data.userNotes) setUserNotes(result.data.userNotes);
-        if (result.data.geminiKey) setGeminiKey(result.data.geminiKey);
-        if (result.data.lastDeletedAt) {
-          localStorage.setItem('hydrogen_last_deleted_at', String(result.data.lastDeletedAt));
-        }
+      const sessionObj: AuthSession = { username: u, token: result.token };
+      const nextScope = accountScope(sessionObj);
+      activeUsernameRef.current = u;
+      skipInitialPullForUserRef.current = u;
+      localStorage.setItem('hydrogen_auth_session', JSON.stringify(sessionObj));
+      localStorage.setItem('hydrogen_legacy_migrated_v1', '1');
+
+      const serverArtsRaw: Article[] =
+        result.data && Array.isArray(result.data.articles) && result.data.articles.length > 0
+          ? result.data.articles
+          : INITIAL_ARTICLES;
+      const { kept, removed } = pruneExpiredUnstarredArticles(normalizeArticleList(serverArtsRaw));
+      let nextHistory: FetchedHistoryEntry[] = Array.isArray(result.data?.fetchedHistory)
+        ? result.data.fetchedHistory
+        : [];
+      for (const r of removed) {
+        nextHistory = recordFetchedHistory(nextHistory, {
+          url: r.sourceUrl,
+          title: r.titleEn || r.title,
+        });
       }
-      showToast(result.isNew ? `🎉 已建立專屬雲端書庫：${u}` : `✨ 歡迎回來，${u}（已同步最新進度）`);
+
+      if (result.data?.lastDeletedAt !== undefined) {
+        localStorage.setItem(scopedStorageKey(nextScope, 'last_deleted_at'), String(result.data.lastDeletedAt));
+      } else {
+        localStorage.setItem(scopedStorageKey(nextScope, 'last_deleted_at'), '0');
+      }
+
+      applyAccountDataToState(
+        nextScope,
+        {
+          articles: sortArticles(kept, 'newest'),
+          vocabList: Array.isArray(result.data?.vocabList) ? result.data.vocabList : INITIAL_VOCAB,
+          capturedIds: Array.isArray(result.data?.capturedIds) ? result.data.capturedIds : ['s2'],
+          userNotes:
+            result.data?.userNotes && typeof result.data.userNotes === 'object'
+              ? result.data.userNotes
+              : { ...DEFAULT_USER_NOTES },
+          queueIds: safeJsonParse<string[]>(localStorage.getItem(scopedStorageKey(nextScope, 'queue')), []),
+          fetchedHistory: nextHistory,
+          quizAnswers:
+            result.data?.quizAnswers && typeof result.data.quizAnswers === 'object'
+              ? result.data.quizAnswers
+              : {},
+        },
+        true
+      );
+      if (result.data?.geminiKey) {
+        setGeminiKey(result.data.geminiKey);
+      }
+
+      setAuthSession(sessionObj);
+      isHydratedRef.current = true;
+      showToast(result.isNew ? `🎉 已建立專屬雲端書庫：${u}` : `✨ 歡迎回來，${u}（已切換獨立書庫）`);
     } catch {
       setAuthErrorMsg('無法連線至驗證伺服器，請確認網路狀態');
     } finally {
@@ -381,24 +586,64 @@ export default function App() {
   };
 
   const handleGuestMode = () => {
-    const guestSession = { username: '訪客模式', token: '', isGuest: true };
+    const guestSession: AuthSession = { username: '訪客模式', token: '', isGuest: true };
+    const guestScope = accountScope(guestSession);
+    isHydratedRef.current = false;
+    lastPushedKeyRef.current = null;
+    activeUsernameRef.current = null;
     localStorage.setItem('hydrogen_auth_session', JSON.stringify(guestSession));
+    localStorage.setItem('hydrogen_legacy_migrated_v1', '1');
+    const guestData = loadScopedAccountData(guestSession);
+    applyAccountDataToState(guestScope, guestData, true);
     setAuthSession(guestSession);
     showToast('已進入訪客模式（資料僅存於本機瀏覽器）');
   };
 
   const handleLogout = () => {
+    ++playSessionRef.current;
+    try { window.speechSynthesis.cancel(); } catch {}
     setIsPlaying(false);
+    audioQuizPosRef.current = 0;
+    setAudioQuizIndex(null);
+    setAudioQuizStatus('idle');
+
+    isHydratedRef.current = false;
+    lastPushedKeyRef.current = null;
+    lastPullAtRef.current = 0;
+    activeUsernameRef.current = null;
+    skipInitialPullForUserRef.current = null;
+
     localStorage.removeItem('hydrogen_auth_session');
+    applyAccountDataToState('__anon__', loadScopedAccountData(null), false);
     setAuthSession(null);
     setAuthPasswordInput('');
     setAuthErrorMsg('');
   };
 
-  useEffect(() => localStorage.setItem('hydrogen_articles', JSON.stringify(articles)), [articles]);
-  useEffect(() => localStorage.setItem('hydrogen_vocab', JSON.stringify(vocabList)), [vocabList]);
-  useEffect(() => localStorage.setItem('hydrogen_captures', JSON.stringify(capturedIds)), [capturedIds]);
-  useEffect(() => localStorage.setItem('hydrogen_notes', JSON.stringify(userNotes)), [userNotes]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'articles'), JSON.stringify(articles)); } catch {}
+  }, [articles, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'vocab'), JSON.stringify(vocabList)); } catch {}
+  }, [vocabList, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'captures'), JSON.stringify(capturedIds)); } catch {}
+  }, [capturedIds, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'notes'), JSON.stringify(userNotes)); } catch {}
+  }, [userNotes, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'fetched_history'), JSON.stringify(fetchedHistory)); } catch {}
+  }, [fetchedHistory, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'quiz_answers'), JSON.stringify(quizAnswers)); } catch {}
+  }, [quizAnswers, authSession, currentScope]);
   useEffect(() => localStorage.setItem('hydrogen_gemini_key', geminiKey), [geminiKey]);
 
   const pushStateToServer = (payload: {
@@ -406,11 +651,19 @@ export default function App() {
     vocabList: VocabItem[];
     capturedIds: string[];
     userNotes: Record<string, string>;
+    fetchedHistory?: FetchedHistoryEntry[];
+    quizAnswers?: Record<string, Record<number, number>>;
     geminiKey: string;
   }) => {
     if (!authSession || authSession.isGuest) return;
-    const savedDeleteTs = Number(localStorage.getItem('hydrogen_last_deleted_at') || '0');
-    const body = { ...payload, lastDeletedAt: savedDeleteTs };
+    const scope = accountScope(authSession);
+    const savedDeleteTs = Number(localStorage.getItem(scopedStorageKey(scope, 'last_deleted_at')) || '0');
+    const body = {
+      ...payload,
+      fetchedHistory: payload.fetchedHistory ?? fetchedHistory,
+      quizAnswers: payload.quizAnswers ?? quizAnswers,
+      lastDeletedAt: savedDeleteTs,
+    };
     const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
     if (key === lastPushedKeyRef.current) return;
     lastPushedKeyRef.current = key;
@@ -432,47 +685,52 @@ export default function App() {
   const pullAndMergeFromServer = async (pushBackIfNeeded = false) => {
     try {
       if (!authSession || authSession.isGuest) return;
+      const expectedUser = authSession.username;
+      const scope = accountScope(authSession);
       if (!pushBackIfNeeded) {
         const now = Date.now();
         if (now - lastPullAtRef.current < PULL_THROTTLE_MS) return;
         lastPullAtRef.current = now;
       }
       const res = await fetch(
-        `/api/sync?user=${encodeURIComponent(authSession.username)}&token=${encodeURIComponent(authSession.token)}&t=${Date.now()}`
+        `/api/sync?user=${encodeURIComponent(expectedUser)}&token=${encodeURIComponent(authSession.token)}&t=${Date.now()}`
       );
-      if (!res.ok) return;
+      if (!res.ok || activeUsernameRef.current !== expectedUser) return;
       const serverData = await res.json();
+      if (activeUsernameRef.current !== expectedUser) return;
 
       if (serverData && !serverData.empty && Array.isArray(serverData.articles) && serverData.articles.length > 0) {
-        const localDeleteTs = Number(localStorage.getItem('hydrogen_last_deleted_at') || '0');
+        const localDeleteTs = Number(localStorage.getItem(scopedStorageKey(scope, 'last_deleted_at')) || '0');
         const serverDeleteTs = Number(serverData.lastDeletedAt || '0');
 
         if (serverDeleteTs > localDeleteTs) {
-          localStorage.setItem('hydrogen_last_deleted_at', String(serverDeleteTs));
-          localStorage.setItem('hydrogen_articles', JSON.stringify(serverData.articles));
+          localStorage.setItem(scopedStorageKey(scope, 'last_deleted_at'), String(serverDeleteTs));
+          localStorage.setItem(scopedStorageKey(scope, 'articles'), JSON.stringify(serverData.articles));
           window.location.reload();
           return;
         }
 
-        const normalizedServerArts = serverData.articles.map((a: Article) => ({
-          ...a,
-          level: normalizeDifficultyBadge(a.level, a.sentences || []),
-          topic: inferTopicFromArticle(a),
-        }));
+        const normalizedServerArts = normalizeArticleList(serverData.articles);
 
         setArticles((localArts) => {
+          if (activeUsernameRef.current !== expectedUser) return localArts;
           const localById = new Map<string, Article>(localArts.map((a) => [a.id, a]));
           const mergedMap = new Map<string, Article>();
           for (const srvArt of normalizedServerArts) {
             const locArt = localById.get(srvArt.id);
             const locDone = locArt?.sentences?.some((s) => s.zh && !s.zh.startsWith('⏳'));
             const srvPending = srvArt.sentences?.some((s: any) => (s.zh || '').startsWith('⏳'));
-            mergedMap.set(srvArt.id, locDone || srvPending ? (locArt || srvArt) : srvArt);
+            const base = locDone || srvPending ? (locArt || srvArt) : srvArt;
+            mergedMap.set(srvArt.id, {
+              ...base,
+              quiz: base.quiz || srvArt.quiz || locArt?.quiz,
+            });
           }
           for (const a of localArts) {
             if (!mergedMap.has(a.id)) mergedMap.set(a.id, a);
           }
-          const mergedList = Array.from(mergedMap.values());
+          const { kept } = pruneExpiredUnstarredArticles(Array.from(mergedMap.values()));
+          const mergedList = sortArticles(kept, 'newest');
           if (currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
             setCurrentArticleId(mergedList[0].id);
           }
@@ -482,6 +740,8 @@ export default function App() {
               vocabList,
               capturedIds,
               userNotes,
+              fetchedHistory,
+              quizAnswers,
               geminiKey,
             });
           }
@@ -490,9 +750,10 @@ export default function App() {
 
         if (Array.isArray(serverData.vocabList)) {
           setVocabList((prev) => {
+            if (activeUsernameRef.current !== expectedUser) return prev;
             let deletedSet = new Set<string>();
             try {
-              const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
+              const delRaw = localStorage.getItem(scopedStorageKey(scope, 'deleted_vocab'));
               if (delRaw) deletedSet = new Set<string>(JSON.parse(delRaw));
             } catch {}
             const seen = new Set<string>();
@@ -513,6 +774,18 @@ export default function App() {
         if (serverData.userNotes) {
           setUserNotes((prev) => ({ ...serverData.userNotes, ...prev }));
         }
+        if (Array.isArray(serverData.fetchedHistory)) {
+          setFetchedHistory((prev) => {
+            let next = [...serverData.fetchedHistory];
+            for (const h of prev) {
+              next = recordFetchedHistory(next, h);
+            }
+            return next;
+          });
+        }
+        if (serverData.quizAnswers && typeof serverData.quizAnswers === 'object') {
+          setQuizAnswers((prev) => ({ ...serverData.quizAnswers, ...prev }));
+        }
         if (serverData.geminiKey && !geminiKey) {
           setGeminiKey(serverData.geminiKey);
         }
@@ -522,6 +795,8 @@ export default function App() {
           vocabList,
           capturedIds,
           userNotes,
+          fetchedHistory,
+          quizAnswers,
           geminiKey,
         });
       }
@@ -534,6 +809,10 @@ export default function App() {
 
   useEffect(() => {
     if (authSession && !authSession.isGuest) {
+      if (skipInitialPullForUserRef.current === authSession.username) {
+        skipInitialPullForUserRef.current = null;
+        return;
+      }
       pullAndMergeFromServer(true);
     }
   }, [authSession?.username]);
@@ -563,18 +842,21 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    if (!isHydratedRef.current) return;
+    if (!isHydratedRef.current || !authSession || authSession.isGuest) return;
+    if (loadedScopeRef.current !== currentScope) return;
     const timer = setTimeout(() => {
       pushStateToServer({
         articles,
         vocabList,
         capturedIds,
         userNotes,
+        fetchedHistory,
+        quizAnswers,
         geminiKey,
       });
     }, 5000);
     return () => clearTimeout(timer);
-  }, [articles, vocabList, capturedIds, userNotes, geminiKey, authSession?.username]);
+  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, geminiKey, authSession?.username, currentScope]);
 
   useEffect(() => {
     activeSentenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -590,21 +872,14 @@ export default function App() {
     }
   };
 
-  const [queueIds, setQueueIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('hydrogen_queue_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
   const [autoNextArticle, setAutoNextArticle] = useState<boolean>(() => {
     return localStorage.getItem('hydrogen_auto_next') === '1';
   });
 
   useEffect(() => {
-    try { localStorage.setItem('hydrogen_queue_v1', JSON.stringify(queueIds)); } catch {}
-  }, [queueIds]);
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'queue'), JSON.stringify(queueIds)); } catch {}
+  }, [queueIds, authSession, currentScope]);
 
   useEffect(() => {
     try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
@@ -872,19 +1147,44 @@ export default function App() {
       showToast('至少需保留一篇文章');
       return;
     }
+    const target = articles.find((a) => a.id === id);
     const remaining = articles.filter((a) => a.id !== id);
+    const nextHistory = target
+      ? recordFetchedHistory(fetchedHistory, {
+          url: target.sourceUrl,
+          title: target.titleEn || target.title,
+        })
+      : fetchedHistory;
+    const nextQuizAnswers = { ...quizAnswers };
+    delete nextQuizAnswers[id];
+
     const deleteTs = Date.now();
-    localStorage.setItem('hydrogen_last_deleted_at', String(deleteTs));
-    localStorage.setItem('hydrogen_articles', JSON.stringify(remaining));
+    if (authSession && loadedScopeRef.current === currentScope) {
+      try {
+        localStorage.setItem(scopedStorageKey(currentScope, 'last_deleted_at'), String(deleteTs));
+        localStorage.setItem(scopedStorageKey(currentScope, 'articles'), JSON.stringify(remaining));
+        localStorage.setItem(scopedStorageKey(currentScope, 'fetched_history'), JSON.stringify(nextHistory));
+      } catch {}
+    }
 
     setArticles(remaining);
+    setFetchedHistory(nextHistory);
+    setQuizAnswers(nextQuizAnswers);
     if (currentArticleId === id) {
       setIsPlaying(false);
       setCurrentArticleId(remaining[0].id);
       setCurrentIndex(0);
     }
 
-    pushStateToServer({ articles: remaining, vocabList, capturedIds, userNotes, geminiKey });
+    pushStateToServer({
+      articles: remaining,
+      vocabList,
+      capturedIds,
+      userNotes,
+      fetchedHistory: nextHistory,
+      quizAnswers: nextQuizAnswers,
+      geminiKey,
+    });
 
     showToast('🗑️ 已刪除文章並同步至所有裝置');
   };
@@ -1008,6 +1308,16 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               setSelectedWord((prev) =>
                 prev && prev.word === clean && prev.sentenceEn === sentenceEn ? { ...prev, ...aligned } : prev
               );
+              const normalizedTarget = normalizeVocabWord(clean) || clean;
+              setVocabList((prev) =>
+                prev.map((v) =>
+                  v.word.toLowerCase() === normalizedTarget &&
+                  v.sentenceEn === sentenceEn &&
+                  (v.meaning.includes('語境對齊中') || v.meaning.includes('正在對齊') || v.meaning === '（尚未取得釋義）')
+                    ? { ...v, phonetic: aligned.phonetic, meaning: aligned.meaning }
+                    : v
+                )
+              );
               return;
             }
           }
@@ -1039,15 +1349,25 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     const newItem: VocabItem = {
       id: `v-${Date.now()}`,
       word: cleanWord,
-      phonetic: selectedWord.phonetic,
-      meaning: selectedWord.meaning,
+      phonetic: selectedWord.phonetic === '查詢中...' ? '/.../' : selectedWord.phonetic,
+      meaning: cleanPendingVocabMeaning(selectedWord.meaning),
       sentenceEn: selectedWord.sentenceEn,
       sentenceZh: selectedWord.sentenceZh,
       seenCount: 1,
     };
     const nextVocab = [newItem, ...vocabList];
     setVocabList(nextVocab);
-    try { localStorage.setItem('hydrogen_vocab', JSON.stringify(nextVocab)); } catch {}
+    if (authSession && loadedScopeRef.current === currentScope) {
+      try {
+        localStorage.setItem(scopedStorageKey(currentScope, 'vocab'), JSON.stringify(nextVocab));
+        const delKey = scopedStorageKey(currentScope, 'deleted_vocab');
+        const delRaw = localStorage.getItem(delKey);
+        const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
+        if (delSet.delete(cleanWord)) {
+          localStorage.setItem(delKey, JSON.stringify(Array.from(delSet)));
+        }
+      } catch {}
+    }
     pushStateToServer({
       articles,
       vocabList: nextVocab,
@@ -1055,13 +1375,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       userNotes,
       geminiKey,
     });
-        try {
-      const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
-      const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
-      if (delSet.delete(cleanWord)) {
-        localStorage.setItem('hydrogen_deleted_vocab_v1', JSON.stringify(Array.from(delSet)));
-      }
-    } catch {}
     showToast(`✅ 已加入並同步生字：${cleanWord}`);
     setSelectedWord(null);
   };
@@ -1070,13 +1383,16 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     const cleanWord = word.trim().toLowerCase();
     const nextVocab = vocabList.filter((item) => item.id !== id && item.word.trim().toLowerCase() !== cleanWord);
     setVocabList(nextVocab);
-    try {
-      localStorage.setItem('hydrogen_vocab', JSON.stringify(nextVocab));
-      const delRaw = localStorage.getItem('hydrogen_deleted_vocab_v1');
-      const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
-      if (cleanWord) delSet.add(cleanWord);
-      localStorage.setItem('hydrogen_deleted_vocab_v1', JSON.stringify(Array.from(delSet)));
-    } catch {}
+    if (authSession && loadedScopeRef.current === currentScope) {
+      try {
+        localStorage.setItem(scopedStorageKey(currentScope, 'vocab'), JSON.stringify(nextVocab));
+        const delKey = scopedStorageKey(currentScope, 'deleted_vocab');
+        const delRaw = localStorage.getItem(delKey);
+        const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
+        if (cleanWord) delSet.add(cleanWord);
+        localStorage.setItem(delKey, JSON.stringify(Array.from(delSet)));
+      } catch {}
+    }
     pushStateToServer({
       articles,
       vocabList: nextVocab,
@@ -1209,9 +1525,11 @@ ${chunkEn}`;
     rawEnglishContent: string,
     shouldSimplify = false,
     sourceUrl?: string,
-    topic: TopicCategory = '國際物語'
+    topic: TopicCategory = '國際物語',
+    publishedAt?: number
   ) => {
     const cleanKey = geminiKey.trim();
+    const nowTs = Date.now();
 
     if (cleanKey && shouldSimplify) {
       const prompt = `請將以下英文文章改寫為 Easy 等級（約 2500-3500 單字等級、句型清晰易懂）、自然流暢且保留故事趣味的英文版本，並逐句切分翻譯。回傳純 JSON：{"title":"台灣繁中標題","titleEn":"英文標題","summary":"一句話核心","keywords":["詞1","詞2"],"sentences":[{"en":"英文","zh":"台灣繁中"}]}\n內容：\n${rawEnglishContent}`;
@@ -1236,12 +1554,12 @@ ${chunkEn}`;
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]);
             const sents = (parsed.sentences || []).map((s: any, idx: number) => ({
-              id: `ai-${Date.now()}-${idx}`,
+              id: `ai-${nowTs}-${idx}`,
               en: s.en,
               zh: cleanZhPrefix(s.zh),
             }));
             return {
-              id: `art-${Date.now()}`,
+              id: `art-${nowTs}`,
               title: rawTitle || parsed.title || 'AI 雙語文章',
               titleEn: parsed.titleEn || rawTitle || 'AI Bilingual Article',
               sourceUrl,
@@ -1250,6 +1568,8 @@ ${chunkEn}`;
               level: calcDifficultyFromSentences(sents, true),
               isStarred: false,
               expiresInDays: 7,
+              createdAt: nowTs,
+              publishedAt,
               summary: parsed.summary || '',
               keywords: parsed.keywords || ['reading'],
               sentences: sents,
@@ -1262,7 +1582,7 @@ ${chunkEn}`;
     }
 
     const rawSentences = splitEnglishSentences(rawEnglishContent);
-    const articleId = `art-${Date.now()}`;
+    const articleId = `art-${nowTs}`;
     const fallbackTitle = rawTitle || rawSentences[0]?.slice(0, 52) || '英文精選文章';
     const sentenceObjs = rawSentences.map((en, idx) => ({
       id: `c-${articleId}-${idx}`,
@@ -1285,6 +1605,8 @@ ${chunkEn}`;
       level: computedLevel,
       isStarred: false,
       expiresInDays: 7,
+      createdAt: nowTs,
+      publishedAt,
       summary: rawSentences[0] || '',
       keywords: [topic, 'english'],
       sentences: sentenceObjs,
@@ -1294,7 +1616,7 @@ ${chunkEn}`;
   const handleFetchFromWeb = async (feed: FeedSource) => {
     setFetchingFeedUrl(feed.url);
     try {
-      showToast(`📡 正在抓取【${feed.topic}】長文報導...`);
+      showToast(`📡 正在抓取【${feed.topic}】最新完整報導...`);
       const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
       const data = await res.json();
 
@@ -1305,11 +1627,27 @@ ${chunkEn}`;
         );
         const candidates = textArticles.length > 0 ? textArticles : feedItems;
 
+        const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+        const recentTitles = [
+          ...articles.map((a) => a.titleEn || a.title),
+          ...fetchedHistory.filter((h) => h.fetchedAt >= sevenDaysAgo).map((h) => h.title),
+        ].filter(Boolean);
+
         let chosenItem: any = null;
         let fullEnglishText = '';
+        let skippedDup = 0;
+        let skippedTopic = 0;
+        let skippedQuality = 0;
 
         for (const item of candidates) {
-          if (articles.some((a) => a.titleEn === item.title || a.sourceUrl === item.link)) continue;
+          if (isAlreadySeenArticle(item, articles, fetchedHistory)) {
+            skippedDup++;
+            continue;
+          }
+          if (isSimilarTopicTitle(item.title || '', recentTitles)) {
+            skippedTopic++;
+            continue;
+          }
           try {
             const artRes = await fetchWithTimeout(
               `/api/article?url=${encodeURIComponent(item.link)}`,
@@ -1318,20 +1656,29 @@ ${chunkEn}`;
             );
             if (artRes.ok) {
               const artData = await artRes.json();
-              if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length >= 4) {
-                chosenItem = item;
-                fullEnglishText = `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
-                break;
+              if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
+                const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
+                const quality = validateArticleQuality(bodySentences);
+                if (quality.ok) {
+                  chosenItem = item;
+                  fullEnglishText = quality.wasClipped
+                    ? `${item.title}.\n\n${quality.clippedSentences.join(' ')}`
+                    : `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
+                  break;
+                }
               }
             }
           } catch {
             // 換下一篇檢查
           }
+          skippedQuality++;
         }
 
         if (!chosenItem) {
-          chosenItem = candidates[0];
-          fullEnglishText = `${chosenItem.title}. ${chosenItem.description || ''}`.trim();
+          showToast(
+            `⚠️ 此來源暫無可抓的新文章（略過 ${skippedDup} 篇已讀、${skippedTopic} 篇相似題材、${skippedQuality} 篇非完整正文）`
+          );
+          return;
         }
 
         const articleSourceUrl: string = chosenItem.link || feed.url;
@@ -1340,9 +1687,13 @@ ${chunkEn}`;
           fullEnglishText,
           false,
           articleSourceUrl,
-          feed.topic
+          feed.topic,
+          typeof chosenItem.publishedAt === 'number' ? chosenItem.publishedAt : undefined
         );
-        setArticles((prev) => [newArt, ...prev]);
+        setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
+        setFetchedHistory((prev) =>
+          recordFetchedHistory(prev, { url: articleSourceUrl, title: chosenItem.title })
+        );
         setCurrentArticleId(newArt.id);
         setCurrentIndex(0);
         setShowFeedModal(false);
@@ -1372,7 +1723,16 @@ ${chunkEn}`;
         const artRes = await fetchWithTimeout(`/api/article?url=${encodeURIComponent(rawInput)}`, {}, 12000);
         const artData = await artRes.json();
         if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
-          contentToProcess = artData.paragraphs.join('\n\n');
+          const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
+          const quality = validateArticleQuality(bodySentences);
+          if (!quality.ok && quality.reason === 'cloze_or_exercise') {
+            showToast('⚠️ 該網址內容多為練習題或克漏字，請改貼純文章文字');
+            setIsImportingAI(false);
+            return;
+          }
+          contentToProcess = quality.wasClipped
+            ? quality.clippedSentences.join(' ')
+            : artData.paragraphs.join('\n\n');
         } else {
           showToast('⚠️ 無法從該網址擷取正文，請直接貼上文章文字');
           setIsImportingAI(false);
@@ -1388,7 +1748,12 @@ ${chunkEn}`;
         importTopic
       );
       newArt.isStarred = true;
-      setArticles((prev) => [newArt, ...prev]);
+      setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
+      if (detectedUrl) {
+        setFetchedHistory((prev) =>
+          recordFetchedHistory(prev, { url: detectedUrl, title: newArt.titleEn || newArt.title })
+        );
+      }
       setCurrentArticleId(newArt.id);
       setCurrentIndex(0);
       setImportTitle('');
@@ -1592,24 +1957,130 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     printWin.document.close();
   };
 
-  const runAudioQuiz = async () => {
+  const quizWaitMs = (ms: number, sessionId: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        resolve(playSessionRef.current === sessionId);
+      }, ms);
+    });
+
+  const pauseAudioQuiz = () => {
+    ++playSessionRef.current;
+    try { window.speechSynthesis.cancel(); } catch {}
+    setAudioQuizStatus('paused');
+    showToast(`⏸ 已暫停隨堂考（第 ${audioQuizPosRef.current + 1} / ${vocabList.length} 題）`);
+  };
+
+  const stopAudioQuiz = () => {
+    ++playSessionRef.current;
+    try { window.speechSynthesis.cancel(); } catch {}
+    audioQuizPosRef.current = 0;
+    setAudioQuizIndex(null);
+    setAudioQuizStatus('idle');
+  };
+
+  useEffect(() => {
+    if (isPlaying && audioQuizStatus === 'playing') {
+      ++playSessionRef.current;
+      setAudioQuizStatus('paused');
+    }
+  }, [isPlaying, audioQuizStatus]);
+
+  useEffect(() => {
+    if (activeTab !== 'vocab' && audioQuizStatus !== 'idle') {
+      ++playSessionRef.current;
+      try { window.speechSynthesis.cancel(); } catch {}
+      audioQuizPosRef.current = 0;
+      setAudioQuizIndex(null);
+      setAudioQuizStatus('idle');
+    }
+  }, [activeTab, audioQuizStatus]);
+
+  const runAudioQuiz = async (resume = false) => {
     if (vocabList.length === 0) return;
     setIsPlaying(false);
-    window.speechSynthesis.cancel();
+    try { window.speechSynthesis.cancel(); } catch {}
     const sessionId = ++playSessionRef.current;
+    const startIdx = resume
+      ? Math.max(0, Math.min(audioQuizPosRef.current, vocabList.length - 1))
+      : 0;
+    setAudioQuizStatus('playing');
 
-    for (let i = 0; i < vocabList.length; i++) {
-      if (playSessionRef.current !== sessionId) break;
+    for (let i = startIdx; i < vocabList.length; i++) {
+      if (playSessionRef.current !== sessionId) return;
+      audioQuizPosRef.current = i;
       setAudioQuizIndex(i);
       const item = vocabList[i];
       await speakText(item.word, 'en-US', sessionId);
-      await waitMs(600, sessionId);
+      if (!(await quizWaitMs(600, sessionId))) return;
       await speakText(item.sentenceEn, 'en-US', sessionId);
-      await waitMs(1800, sessionId);
+      if (!(await quizWaitMs(1800, sessionId))) return;
       await speakText(item.meaning, 'zh-TW', sessionId);
-      await waitMs(1000, sessionId);
+      if (!(await quizWaitMs(1000, sessionId))) return;
     }
-    setAudioQuizIndex(null);
+
+    if (playSessionRef.current === sessionId) {
+      audioQuizPosRef.current = 0;
+      setAudioQuizIndex(null);
+      setAudioQuizStatus('idle');
+      showToast('🎉 生字聽覺隨堂考完成！');
+    }
+  };
+
+  const generateComprehensionQuiz = async (article: Article) => {
+    const cleanKey = geminiKey.trim();
+    if (!cleanKey) {
+      showToast('⚠️ 請先在設定填入 Gemini API Key 才能生成測驗');
+      setShowSettingsModal(true);
+      return;
+    }
+    setIsGeneratingQuiz(true);
+    try {
+      const prompt = buildQuizPrompt(article.titleEn || article.title, article.sentences);
+      let parsedQuiz: QuizQuestion[] = [];
+      for (const model of GEMINI_MODELS) {
+        try {
+          const res = await fetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { responseMimeType: 'application/json' },
+              }),
+            },
+            20000
+          );
+          if (!res.ok) continue;
+          const data = await res.json();
+          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const candidate = parseQuizResponse(rawText);
+          if (candidate.length > 0) {
+            parsedQuiz = candidate;
+            break;
+          }
+        } catch {
+          // 換下一個模型
+        }
+      }
+
+      if (parsedQuiz.length > 0) {
+        setArticles((prev) =>
+          prev.map((a) => (a.id === article.id ? { ...a, quiz: parsedQuiz } : a))
+        );
+        setQuizAnswers((prev) => {
+          const next = { ...prev };
+          delete next[article.id];
+          return next;
+        });
+        showToast(`✨ 已生成 ${parsedQuiz.length} 題核心理解測驗！`);
+      } else {
+        showToast('⚠️ 測驗生成暫時受限，請稍後再試');
+      }
+    } finally {
+      setIsGeneratingQuiz(false);
+    }
   };
 
   const cycleSubtitleMode = () => {
@@ -1798,97 +2269,273 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
     </div>
   );
 
-  const renderNotesPanel = () => (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-white">費曼內化筆記</h2>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={exportToPdf}
-            className="flex items-center gap-1 text-xs bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-2.5 py-1.5 rounded-full transition cursor-pointer"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            輸出 PDF
-          </button>
-          <button
-            onClick={copyNotionMarkdown}
-            className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 px-2.5 py-1.5 rounded-full transition cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            Notion
-          </button>
-        </div>
-      </div>
+  const renderNotesPanel = () => {
+    const quizList = currentArticle.quiz || [];
+    const currentAnswers = quizAnswers[currentArticle.id] || {};
+    const quizScore = scoreQuiz(quizList, currentAnswers);
+    const hasPersonalNote = Boolean((userNotes[currentArticle.id] || '').trim());
 
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-amber-300">
-          <Sparkles className="w-4 h-4" />
-          AI 概略骨架（自動提煉）
-        </div>
-        <p className="text-sm text-zinc-200 leading-relaxed">
-          <span className="text-zinc-400">一句話核心：</span>
-          {currentArticle.summary}
-        </p>
-
-        {capturedForCurrent.length > 0 && (
-          <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
-            <p className="text-xs text-zinc-400">你標記的靈感金句：</p>
-            {capturedForCurrent.map((s) => (
-              <div key={s.id} className="text-xs bg-zinc-950/70 p-2.5 rounded-xl text-zinc-300">
-                <p>{cleanZhPrefix(cleanZhPrefix(s.zh))}</p>
-                <p className="text-zinc-500 mt-0.5">{s.en}</p>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {currentArticle.keywords.map((kw) => (
-            <span
-              key={kw}
-              className="text-xs px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/20"
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-white">費曼內化筆記</h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={exportToPdf}
+              className="flex items-center gap-1 text-xs bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-2.5 py-1.5 rounded-full transition cursor-pointer"
             >
-              {kw}
+              <FileText className="w-3.5 h-3.5" />
+              輸出 PDF
+            </button>
+            <button
+              onClick={copyNotionMarkdown}
+              className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 px-2.5 py-1.5 rounded-full transition cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Notion
+            </button>
+          </div>
+        </div>
+
+        {/* 上方：可收合 AI 概略骨架（避免做題前先暴雷） */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowSkeletonBox((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-medium text-amber-300">
+              <Sparkles className="w-4 h-4" />
+              AI 概略骨架
+              {capturedForCurrent.length > 0 && (
+                <span className="text-[11px] text-zinc-400 font-normal">
+                  （含 {capturedForCurrent.length} 句金句）
+                </span>
+              )}
             </span>
-          ))}
+            <span className="flex items-center gap-1 text-[11px] text-zinc-400">
+              {showSkeletonBox ? '收合' : '防暴雷 · 點擊展開'}
+              {showSkeletonBox ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+
+          {showSkeletonBox && (
+            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-zinc-800/80">
+              <p className="text-sm text-zinc-200 leading-relaxed">
+                <span className="text-zinc-400">一句話核心：</span>
+                {currentArticle.summary}
+              </p>
+
+              {capturedForCurrent.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-zinc-800/80">
+                  <p className="text-xs text-zinc-400">你標記的靈感金句：</p>
+                  {capturedForCurrent.map((s) => (
+                    <div key={s.id} className="text-xs bg-zinc-950/70 p-2.5 rounded-xl text-zinc-300">
+                      <p>{cleanZhPrefix(cleanZhPrefix(s.zh))}</p>
+                      <p className="text-zinc-500 mt-0.5">{s.en}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {currentArticle.keywords.map((kw) => (
+                  <span
+                    key={kw}
+                    className="text-xs px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/20"
+                  >
+                    {kw}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 主體：3-5 題簡單英文核心理解測驗 */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <p className="text-sm font-semibold text-white">🎯 核心理解測驗 (3–5 題)</p>
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                用簡單英文選擇題確認有沒有抓到文章重點
+              </p>
+            </div>
+            {quizList.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 font-medium">
+                  {quizScore.answered}/{quizScore.total} 題 · 答對 {quizScore.correct}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuizAnswers((prev) => {
+                      const next = { ...prev };
+                      delete next[currentArticle.id];
+                      return next;
+                    })
+                  }
+                  title="重新作答"
+                  className="p-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={isGeneratingQuiz}
+                  onClick={() => generateComprehensionQuiz(currentArticle)}
+                  title="重新生成題目"
+                  className="p-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-amber-300 transition disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingQuiz ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {quizList.length === 0 ? (
+            <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-4 text-center space-y-3">
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                聽完或讀完這篇後，按一下由 AI 針對文章核心出 3–5 題簡單英文測驗（結果會快取在本篇，不重複扣額度）。
+              </p>
+              <button
+                type="button"
+                disabled={isGeneratingQuiz}
+                onClick={() => generateComprehensionQuiz(currentArticle)}
+                className="w-full py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className={`w-4 h-4 ${isGeneratingQuiz ? 'animate-spin' : ''}`} />
+                {isGeneratingQuiz ? 'AI 出題中...' : '✨ 生成理解測驗'}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {quizList.map((q, qIdx) => {
+                const picked = currentAnswers[qIdx];
+                const isAnswered = typeof picked === 'number';
+                return (
+                  <div
+                    key={qIdx}
+                    className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3 space-y-2"
+                  >
+                    <p className="text-xs font-medium text-zinc-100 leading-relaxed">
+                      <span className="text-amber-300 mr-1.5">Q{qIdx + 1}.</span>
+                      {q.question}
+                    </p>
+                    <div className="space-y-1.5">
+                      {q.options.map((opt, oIdx) => {
+                        const isPicked = picked === oIdx;
+                        const isRight = q.answerIndex === oIdx;
+                        let styleClass =
+                          'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-amber-400/50';
+                        if (isAnswered) {
+                          if (isRight) {
+                            styleClass =
+                              'bg-emerald-500/15 border-emerald-400/60 text-emerald-200 font-medium';
+                          } else if (isPicked) {
+                            styleClass = 'bg-rose-500/15 border-rose-400/60 text-rose-200';
+                          } else {
+                            styleClass = 'bg-zinc-900/50 border-zinc-800/60 text-zinc-500';
+                          }
+                        }
+                        return (
+                          <button
+                            key={oIdx}
+                            type="button"
+                            disabled={isAnswered}
+                            onClick={() =>
+                              setQuizAnswers((prev) => ({
+                                ...prev,
+                                [currentArticle.id]: {
+                                  ...(prev[currentArticle.id] || {}),
+                                  [qIdx]: oIdx,
+                                },
+                              }))
+                            }
+                            className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition flex items-start gap-2 ${styleClass}`}
+                          >
+                            <span className="font-semibold shrink-0">{String.fromCharCode(65 + oIdx)}.</span>
+                            <span>{opt}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {isAnswered && (
+                      <p className="text-[11px] text-amber-200/90 bg-zinc-900/80 rounded-lg px-2.5 py-2 leading-relaxed">
+                        💡 {q.explanation}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 下方：可折疊個人心得 / 口述筆記 */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowPersonalNoteBox((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
+          >
+            <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+              📝 我的重新詮釋（筆記／口述）
+              {hasPersonalNote && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  已筆記
+                </span>
+              )}
+            </span>
+            {showPersonalNoteBox ? (
+              <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+          </button>
+
+          {showPersonalNoteBox && (
+            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-zinc-800/80">
+              <textarea
+                rows={4}
+                value={userNotes[currentArticle.id] || ''}
+                onChange={(e) =>
+                  setUserNotes((prev) => ({ ...prev, [currentArticle.id]: e.target.value }))
+                }
+                placeholder="用自己的話把這篇文章的核心道理記下來..."
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
+              />
+              <button
+                type="button"
+                onClick={handleVoiceNote}
+                className={`w-full py-2.5 rounded-full font-medium text-sm flex items-center justify-center gap-2 transition ${
+                  isRecordingNote
+                    ? 'bg-red-500 text-white animate-pulse'
+                    : 'bg-amber-300 hover:bg-amber-200 text-zinc-950'
+                }`}
+              >
+                <Mic className="w-4 h-4" />
+                {isRecordingNote ? '正在聆聽你的口述...' : '用自己的話口述補充'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
+    );
+  };
 
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3">
-        <p className="text-sm font-medium text-white">我的重新詮釋（用自己的話說）</p>
-        <textarea
-          rows={4}
-          value={userNotes[currentArticle.id] || ''}
-          onChange={(e) =>
-            setUserNotes((prev) => ({ ...prev, [currentArticle.id]: e.target.value }))
-          }
-          placeholder="看著上面的關鍵詞，用你自己的話把這個故事的道理重新講一遍..."
-          className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm text-zinc-100 placeholder:text-zinc-900 focus:outline-none focus:border-amber-400/50"
-        />
-        <button
-          onClick={handleVoiceNote}
-          className={`w-full py-2.5 rounded-full font-medium text-sm flex items-center justify-center gap-2 transition ${
-            isRecordingNote
-              ? 'bg-red-500 text-white animate-pulse'
-              : 'bg-amber-300 hover:bg-amber-200 text-zinc-950'
-          }`}
-        >
-          <Mic className="w-4 h-4" />
-          {isRecordingNote ? '正在聆聽你的口述...' : '用自己的話口述補充'}
-        </button>
-      </div>
-    </div>
-  );
-
-  const filteredArticles = articles.filter((a) => {
-    if (libraryFilter === 'starred' && !a.isStarred) return false;
+  const filteredArticles = sortArticles(
+    articles.filter((a) => {
+      if (libraryFilter === 'starred' && !a.isStarred) return false;
       if (libraryFilter === 'queue' && !queueIds.includes(a.id)) return false;
-    const artLevel = normalizeDifficultyBadge(a.level, a.sentences || []);
-    if (levelFilter !== 'all' && artLevel !== levelFilter) return false;
-    const artTopic = inferTopicFromArticle(a);
-    if (topicFilter !== 'all' && artTopic !== topicFilter) return false;
-    return true;
-  });
+      const artLevel = normalizeDifficultyBadge(a.level, a.sentences || []);
+      if (levelFilter !== 'all' && artLevel !== levelFilter) return false;
+      const artTopic = inferTopicFromArticle(a);
+      if (topicFilter !== 'all' && artTopic !== topicFilter) return false;
+      return true;
+    }),
+    librarySortOrder
+  );
 
   return (
     <div className="h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
@@ -1902,7 +2549,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
       {selectedWord && (
         <div
           onClick={() => setSelectedWord(null)}
-          className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2542,7 +3189,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
         {activeTab === 'library' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-3xl w-full mx-auto space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
-              <div className="flex gap-5">
+              <div className="flex flex-wrap items-center gap-3 sm:gap-5 w-full">
                 <button
                   onClick={() => setLibraryFilter('all')}
                   className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition ${
@@ -2573,22 +3220,34 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                 >
                   待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})
                 </button>
-                <button
-                  onClick={() => {
-                    setAutoNextArticle((v) => {
-                      const next = !v;
-                      showToast(next ? '🔁 已開啟播完自動連播下一篇' : '⏹️ 已關閉自動連播');
-                      return next;
-                    });
-                  }}
-                  className={`ml-auto px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
-                    autoNextArticle
-                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                      : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
-                </button>
+                <div className="ml-auto flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      setLibrarySortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'));
+                    }}
+                    title="切換文章排列順序"
+                    className="px-2.5 py-1 rounded-full text-xs font-medium border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-400/40 flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
+                  >
+                    <ArrowUpDown className="w-3 h-3 text-amber-300" />
+                    {librarySortOrder === 'newest' ? '最新優先' : '最舊優先'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setAutoNextArticle((v) => {
+                        const next = !v;
+                        showToast(next ? '🔁 已開啟播完自動連播下一篇' : '⏹️ 已關閉自動連播');
+                        return next;
+                      });
+                    }}
+                    className={`px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
+                      autoNextArticle
+                        ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2659,6 +3318,13 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                   const isEditing = editingArticleId === article.id;
                   const artLevel = normalizeDifficultyBadge(article.level, article.sentences || []);
                   const artTopic = inferTopicFromArticle(article);
+                  const remainingDays = getRemainingDays(article);
+                  const pubLabel = article.publishedAt
+                    ? new Date(article.publishedAt).toLocaleDateString('zh-TW', {
+                        month: '2-digit',
+                        day: '2-digit',
+                      })
+                    : null;
 
                   return (
                     <div
@@ -2685,6 +3351,19 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                           <span className="text-xs px-2.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
                             {article.duration} · {article.sentences.length} 句
                           </span>
+                          {pubLabel && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400">
+                              發布 {pubLabel}
+                            </span>
+                          )}
+                          {remainingDays !== null && (
+                            <span
+                              title="未收藏文章超過 7 天會自動清理，點右側收藏即可永久保留"
+                              className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400"
+                            >
+                              未收藏剩 {remainingDays} 天
+                            </span>
+                          )}
                           {isCurrent && (
                             <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-medium">
                               目前載入
@@ -2770,7 +3449,7 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
                         </div>
                       )}
 
-                      <p className="text-xs text-zinc-800 line-clamp-2 leading-relaxed">{article.summary}</p>
+                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">{article.summary}</p>
 
                       {article.sourceUrl && (
                         <a
@@ -2794,15 +3473,48 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
         {/* 視圖 3：生字庫分頁 */}
         {activeTab === 'vocab' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-2xl w-full mx-auto space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-lg font-bold text-white">生字庫</h2>
-              <button
-                onClick={runAudioQuiz}
-                className="text-xs bg-amber-400/15 border border-amber-400/40 text-amber-300 px-3.5 py-1.5 rounded-full flex items-center gap-1.5"
-              >
-                <Headphones className="w-3.5 h-3.5" />
-                {audioQuizIndex !== null ? '隨堂考播放中...' : '聽覺隨堂考 (免看螢幕)'}
-              </button>
+              <div className="flex items-center gap-2">
+                {audioQuizStatus === 'idle' ? (
+                  <button
+                    onClick={() => runAudioQuiz(false)}
+                    disabled={vocabList.length === 0}
+                    className="text-xs bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 px-3.5 py-1.5 rounded-full flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Headphones className="w-3.5 h-3.5" />
+                    聽覺隨堂考 (免看螢幕)
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() =>
+                        audioQuizStatus === 'playing' ? pauseAudioQuiz() : runAudioQuiz(true)
+                      }
+                      className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3.5 py-1.5 rounded-full flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {audioQuizStatus === 'playing' ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                          暫停 ({(audioQuizIndex ?? 0) + 1}/{vocabList.length})
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          繼續 ({(audioQuizIndex ?? 0) + 1}/{vocabList.length})
+                        </>
+                      )}
+                    </button>
+                    <button
+                      onClick={stopAudioQuiz}
+                      className="text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      結束
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-3.5 py-2 text-xs text-zinc-400">

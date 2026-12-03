@@ -1,4 +1,6 @@
-﻿export interface Sentence {
+import type { QuizQuestion } from '../lib/comprehensionQuiz';
+
+export interface Sentence {
   id: string;
   en: string;
   zh: string;
@@ -13,9 +15,12 @@ export interface Article {
   level: string;
   isStarred: boolean;
   expiresInDays?: number;
+  createdAt?: number;
+  publishedAt?: number;
   summary: string;
   keywords: string[];
   sentences: Sentence[];
+  quiz?: QuizQuestion[];
 }
 
 export interface VocabItem {

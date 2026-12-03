@@ -46,7 +46,7 @@
   * `data/mockData.ts`：內建初始示範文章與資料型別定義
   * `App.tsx`：核心主程式（播放器、書庫篩選、生字庫、費曼筆記、API 串接與雲端同步）
   * `index.css`：Tailwind v4 全局樣式與自訂捲軸設定
-  * `lib/`：純邏輯模組（`geminiModels.ts`、`announce.ts`、`syncDedupe.ts`）
+  * `lib/`：純邏輯模組（`geminiModels.ts`、`announce.ts`、`syncDedupe.ts`、`phrase.ts`、`easyEnglish.ts`、`articleQuality.ts`、`articleDedupe.ts`、`articleSort.ts`、`comprehensionQuiz.ts`、`accountStorage.ts`）
   * `main.tsx`：React 掛載入口；另負責 Gemini key 讀存、覆寫 `window.fetch`（Gemini 請求限速與 `429` 退避重試、`/api/sync` 夾帶與還原 key、`/api/translate` 先走 Google Apps Script）、攔截「輸出 PDF」按鈕（CDN 載入 html2pdf 直接產生 .pdf）
 * `functions/api/[[route]].ts`：Cloudflare Pages Functions 後端（`/api/*` 全部路由）
 * `tests/`：`node:test` 測試（`npm test`）
@@ -129,6 +129,6 @@
 * **安裝依賴**：`npm install`
 * **啟動本地開發伺服器**：`npm run dev`（`http://localhost:5174`，`strictPort`，埠被占用時不會自動換埠）
 * **型別檢查與正式打包**：`npm run build`
-* **執行測試**：`npm test`（即 `node --test tests/`）
+* **執行測試**：`npm test`（即 `node --test "tests/*.test.ts"`）
 * **程式碼檢查**：`npm run lint`
 * **自動部署**：本倉庫已綁定 Cloudflare Pages，凡推送（`git push`）至 `main` 分支，約 30–45 秒內即會自動建置並更新至 `https://hydrogen-mvp.pages.dev`。
