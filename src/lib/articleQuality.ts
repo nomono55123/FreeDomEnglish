@@ -15,7 +15,7 @@ const EXERCISE_SECTION_HEADING_RE =
 
 // 簡易英文站的非正文段：NIL 生字表／影片提示、BNE 課堂活動、VOA 署名行（錨定開頭或固定句型，避免誤殺一般新聞）
 const EASY_SITE_NOISE_RE =
-  /^Difficult words:|^You can watch the original video\b|^\d+\.\s+[A-Z][A-Z' &-]*:\s+Students\b|\bwrote this story for VOA Learning English\b/;
+  /^Difficult words:|^You can watch the original video\b|^\d+\.\s+[A-Z][A-Z' &-]*:\s+Students\b|\b(?:wrote|reported) this story for (?:VOA Learning English|the Associated Press|Reuters|AP)\b/;
 
 const BOILERPLATE_RE =
   /cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i;
