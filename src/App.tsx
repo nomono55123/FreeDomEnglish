@@ -940,11 +940,15 @@ export default function App() {
     window.speechSynthesis.cancel();
     const sessionId = ++playSessionRef.current;
 
-    if (!isPlaying) return;
+    if (!isPlaying) {
+      pendingTitleAnnounceRef.current = null;
+      return;
+    }
 
     sentenceStartTimeRef.current = Date.now();
     const sentence = currentArticle.sentences[currentIndex];
     if (!sentence) {
+      pendingTitleAnnounceRef.current = null;
       setIsPlaying(false);
       return;
     }
