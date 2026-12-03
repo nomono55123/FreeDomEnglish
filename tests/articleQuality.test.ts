@@ -101,3 +101,103 @@ test('validateArticleQuality rejects too-short and cloze-heavy articles, clips >
   assert.equal(longRes.wasClipped, true);
   assert.equal(longRes.clippedSentences.length, MAX_ARTICLE_SENTENCES);
 });
+
+// ---- T009：簡易英文三站正文抽取（用真實 HTML fixture）----
+import { readFileSync } from 'node:fs';
+
+const workerDecode = (s: string) =>
+  s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;|&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const extractFixture = (name: string) => extractArticleParagraphsFromHtml(fixture(name), workerDecode);
+
+const NOISE_RE =
+  /^Difficult words:|You can watch the original video|\bStudents (?:walk|write|role|spend|make|rank)|Buy my 1,000 Ideas|Current events provide authentic|wrote this story for VOA Learning English|adapted it\.?$/i;
+
+test('VOA text article (Wright brothers): >=4 paragraphs, story first, no byline noise', () => {
+  const paras = extractFixture('voa-wright-brothers.html');
+  assert.ok(paras.length >= 4, `got ${paras.length}`);
+  assert.match(paras[0], /^Wilbur and Orville Wright are the American inventors/);
+  assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+  assert.match(paras[paras.length - 1], /one hundred years ago\.$/);
+});
+
+test('VOA text article (Lincoln cottage): >=4 paragraphs, story first, no byline noise', () => {
+  const paras = extractFixture('voa-lincoln-cottage.html');
+  assert.ok(paras.length >= 4, `got ${paras.length}`);
+  assert.match(paras[0], /^About five kilometers from the White House/);
+  assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+});
+
+test('News in Levels level 1: >=4 paragraphs, no "Difficult words" or video hint', () => {
+  const paras = extractFixture('nil-level1-clothes.html');
+  assert.ok(paras.length >= 4, `got ${paras.length}`);
+  assert.match(paras[0], /^Clothing companies make too many clothes\./);
+  assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+  assert.match(paras[paras.length - 1], /^Some companies want to change the situation\./);
+});
+
+// BNE 主頁的正文只有「兩段」（<article> 內一個 <p>，以 <br><br> 分段，各約 110–130 字），
+// 所以這裡斷言 >=2 而不是 >=4；見 DONE-WO-T009-red 的待決事項。
+test('Breaking News English (Kate Middleton): story split on <br><br>, no teacher ad / quote / activity', () => {
+  const paras = extractFixture('bne-kate-middleton.html');
+  assert.ok(paras.length >= 2, `got ${paras.length}`);
+  assert.match(paras[0], /^Britain's Kate Middleton, Princess of Wales/);
+  assert.match(paras[1], /^In the documentary, Kate spoke candidly/);
+  assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+  assert.equal(paras.length, 2);
+});
+
+test('Breaking News English (penny coin): last paragraph is story, not classroom activity', () => {
+  const paras = extractFixture('bne-penny-coin.html');
+  assert.match(paras[0], /^The United States has officially brought an end/);
+  assert.ok(paras.every((p) => !NOISE_RE.test(p)), paras.filter((p) => NOISE_RE.test(p)).join(' | '));
+});
+
+test('isValidStoryParagraph rejects NIL difficult-words line and video hint', () => {
+  assert.equal(
+    isValidStoryParagraph('Difficult words: waste (things and materials which people throw away), quality (how good something is).'),
+    false
+  );
+  assert.equal(isValidStoryParagraph('You can watch the original video in the Level 3 section.'), false);
+});
+
+test('isValidStoryParagraph rejects BNE classroom activity paragraph', () => {
+  assert.equal(
+    isValidStoryParagraph('1. HEALING: Students walk around the class and talk to other students about healing. Change partners often.'),
+    false
+  );
+});
+
+test('isValidStoryParagraph rejects VOA byline', () => {
+  assert.equal(isValidStoryParagraph('Marilyn Rice Christiano wrote this story for VOA Learning English. John Russell adapted it.'), false);
+});
+
+test('normal news paragraphs mentioning Students / words / video are kept', () => {
+  assert.equal(
+    isValidStoryParagraph('Students at the university said the new rules will change how they live and study this year.'),
+    true
+  );
+  assert.equal(
+    isValidStoryParagraph('The dictionary added several new words this year, and editors said the video game industry drove many of them.'),
+    true
+  );
+  assert.equal(
+    isValidStoryParagraph('Some students walk around the campus each morning to talk about their classes and plans for the semester.'),
+    true
+  );
+  assert.equal(
+    isValidStoryParagraph('Officials said you can watch the original video of the rescue on the agency website, which was posted on Monday.'),
+    true
+  );
+});
