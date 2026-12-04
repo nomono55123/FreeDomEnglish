@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncPayloadKey, pushedKeyFor, isPushAccepted } from '../src/lib/syncDedupe.ts';
+import { syncPayloadKey, pushedKeyFor, isPushAccepted, isUnchangedSyncWrite } from '../src/lib/syncDedupe.ts';
 
 const base = () => ({
   articles: [{ id: 'a1', title: 'A' }],
@@ -69,4 +69,45 @@ test('isPushAccepted: { ok: true } is accepted', () => {
 
 test('isPushAccepted: { ok: true, unchanged: true } is accepted', () => {
   assert.equal(isPushAccepted(true, { ok: true, unchanged: true }), true);
+});
+
+test('isUnchangedSyncWrite: only updatedAt differs -> true', () => {
+  assert.equal(isUnchangedSyncWrite(base(), { ...base(), updatedAt: 999 }), true);
+});
+
+test('isUnchangedSyncWrite: top-level key order differs -> true', () => {
+  const b = base();
+  const reordered = {
+    updatedAt: 5,
+    lastDeletedAt: b.lastDeletedAt,
+    geminiKey: b.geminiKey,
+    userNotes: b.userNotes,
+    capturedIds: b.capturedIds,
+    vocabList: b.vocabList,
+    articles: b.articles,
+  };
+  assert.equal(isUnchangedSyncWrite(b, reordered), true);
+});
+
+test('isUnchangedSyncWrite: any field content differs -> false', () => {
+  assert.equal(isUnchangedSyncWrite(base(), { ...base(), geminiKey: 'other' }), false);
+  assert.equal(isUnchangedSyncWrite(base(), { ...base(), vocabList: [{ word: 'pear' }] }), false);
+  assert.equal(isUnchangedSyncWrite(base(), { ...base(), lastDeletedAt: 101 }), false);
+});
+
+test('isUnchangedSyncWrite: added or removed field -> false', () => {
+  const { geminiKey: _g, ...without } = base();
+  assert.equal(isUnchangedSyncWrite(base(), without), false);
+  assert.equal(isUnchangedSyncWrite(without, base()), false);
+});
+
+test('isUnchangedSyncWrite: stored undefined / null / non-object -> false', () => {
+  assert.equal(isUnchangedSyncWrite(undefined, base()), false);
+  assert.equal(isUnchangedSyncWrite(null, base()), false);
+  assert.equal(isUnchangedSyncWrite('x', base()), false);
+});
+
+test('isUnchangedSyncWrite: incoming non-object -> false', () => {
+  assert.equal(isUnchangedSyncWrite(base(), null), false);
+  assert.equal(isUnchangedSyncWrite(base(), undefined), false);
 });
