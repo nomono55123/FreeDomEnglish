@@ -15,7 +15,12 @@ const EXERCISE_SECTION_HEADING_RE =
 
 // 簡易英文站的非正文段：NIL 生字表／影片提示、BNE 課堂活動、VOA 署名行（錨定開頭或固定句型，避免誤殺一般新聞）
 const EASY_SITE_NOISE_RE =
-  /^Difficult words:|^You can watch the original video\b|^\d+\.\s+[A-Z][A-Z' &-]*:\s+Students\b|\b(?:wrote|reported) this story for (?:VOA Learning English|the Associated Press|Reuters|AP)\b/;
+  /^Difficult words:|^You can watch the original video\b|^\d+\.\s+[A-Z][A-Z' &-]*:\s+Students\b|^[A-Z][A-Za-z.'’-]*(?:\s+(?:and\s+)?[A-Z][A-Za-z.'’-]*){0,3}\s+(?:wrote|reported) this story for (?:VOA Learning English|the Associated Press|Reuters|AP)\b/;
+
+// 容器路徑與 JSON-LD 路徑共用的簡易英文站雜訊／署名過濾
+function isEasySiteNoise(text: string): boolean {
+  return /^Additional reporting by\b/i.test(text) || EASY_SITE_NOISE_RE.test(text);
+}
 
 const BOILERPLATE_RE =
   /cookie|subscribe|sign up|advertisement|all rights reserved|privacy policy|terms of use|follow us|copyright/i;
@@ -41,8 +46,7 @@ export function isValidStoryParagraph(text: string): boolean {
   if (p.length < MIN_PARAGRAPH_CHARS) return false;
   if (!/[.!?]["”']?$/.test(p)) return false;
   if (BOILERPLATE_RE.test(p)) return false;
-  if (/^Additional reporting by\b/i.test(p)) return false;
-  if (EASY_SITE_NOISE_RE.test(p)) return false;
+  if (isEasySiteNoise(p)) return false;
   if (isClozeOrExerciseText(p)) return false;
   return true;
 }
@@ -143,7 +147,7 @@ export function extractArticleParagraphsFromHtml(
           const p = decodeEntities(rawPara);
           if (!p) continue;
           if (splitParas.length >= 2 && isExerciseSectionHeading(p)) break;
-          if (p.length >= MIN_PARAGRAPH_CHARS && !isClozeOrExerciseText(p) && !BOILERPLATE_RE.test(p)) {
+          if (p.length >= MIN_PARAGRAPH_CHARS && !isClozeOrExerciseText(p) && !BOILERPLATE_RE.test(p) && !isEasySiteNoise(p)) {
             splitParas.push(p);
           }
         }
