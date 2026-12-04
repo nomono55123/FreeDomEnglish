@@ -206,3 +206,34 @@ test('normal news paragraphs mentioning Students / words / video are kept', () =
     true
   );
 });
+
+test('isValidStoryParagraph rejects VOA bylines anchored at paragraph start', () => {
+  assert.equal(isValidStoryParagraph('Nancy Steinbach wrote this story for VOA Learning English. John Russell adapted it.'), false);
+  assert.equal(isValidStoryParagraph('Marilyn Rice Christiano wrote this story for VOA Learning English. John Russell adapted it.'), false);
+  assert.equal(isValidStoryParagraph('Hai Do and Anna Matteo reported this story for VOA Learning English.'), false);
+});
+
+test('isValidStoryParagraph keeps body text that mentions "reported this story for" mid-paragraph', () => {
+  assert.equal(
+    isValidStoryParagraph(
+      'The journalist, who reported this story for Reuters in 2019, said the government had not responded to repeated requests for comment.'
+    ),
+    true
+  );
+});
+
+test('extractArticleParagraphsFromHtml JSON-LD path drops byline, vocabulary list and additional reporting', () => {
+  const body = [
+    'The city council voted on Tuesday to expand the bus network across the northern districts of the city.',
+    'Officials said the new routes would cut average commuting times by nearly twenty minutes for thousands of riders.',
+    'Nancy Steinbach wrote this story for VOA Learning English. John Russell adapted it.',
+    'Difficult words: council (n) a group of people who govern a city or town',
+    'Additional reporting by Jane Smith and Tom Brown in the capital.',
+  ].join('\n');
+  const html = `<html><head><script type="application/ld+json">${JSON.stringify({ '@type': 'NewsArticle', articleBody: body })}</script></head><body></body></html>`;
+  const paras = extractArticleParagraphsFromHtml(html, decode);
+  assert.deepEqual(paras, [
+    'The city council voted on Tuesday to expand the bus network across the northern districts of the city.',
+    'Officials said the new routes would cut average commuting times by nearly twenty minutes for thousands of riders.',
+  ]);
+});

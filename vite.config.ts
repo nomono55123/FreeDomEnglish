@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractArticleParagraphsFromHtml } from './src/lib/articleQuality.ts';
+import { isUnchangedSyncWrite } from './src/lib/syncDedupe.ts';
 
 const DB_FILE = path.resolve(process.cwd(), 'hydrogen_db.json');
 
@@ -228,6 +229,12 @@ export default defineConfig({
                 if (!record || record.legacyData || record.passwordHash !== token) {
                   res.statusCode = 401;
                   res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+                  return;
+                }
+
+                if (isUnchangedSyncWrite(record.data, incoming)) {
+                  res.statusCode = 200;
+                  res.end(JSON.stringify({ ok: true, unchanged: true }));
                   return;
                 }
 
