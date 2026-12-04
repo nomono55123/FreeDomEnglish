@@ -19,3 +19,12 @@ export function isPushAccepted(ok: boolean, body: unknown): boolean {
   if (typeof body !== 'object' || body === null) return false;
   return (body as { localOnly?: unknown }).localOnly !== true;
 }
+
+// dev 同步端點對齊正式 Worker：已存內容與送來的內容（不含 updatedAt）相同就不寫。
+// stored 不是物件（尚無資料）一律視為有變。
+export function isUnchangedSyncWrite(stored: unknown, incoming: unknown): boolean {
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObj(stored) || !isObj(incoming)) return false;
+  return syncPayloadKey(stored) === syncPayloadKey(incoming);
+}
