@@ -1900,7 +1900,7 @@ ${chunkEn}`;
       const container = document.createElement('div');
       container.id = 'hydrogen-pdf-export-root';
       container.style.cssText =
-        'width:720px;background:#ffffff;color:#18181b;padding:28px 32px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
+        'width:718px;background:#ffffff;color:#18181b;padding:20px 24px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
       container.innerHTML = bodyHtml;
 
       const worker = html2pdf()
@@ -1909,10 +1909,13 @@ ${chunkEn}`;
           filename: safeFilename,
           image: { type: 'jpeg', quality: 0.94 },
           html2canvas: {
-            scale: currentArticle.sentences.length > 50 ? 1.2 : 1.5,
+            scale: 1.5,
             useCORS: true,
             backgroundColor: '#ffffff',
-            windowWidth: 720,
+            width: 718,
+            windowWidth: 718,
+            x: 0,
+            y: 0,
             scrollX: 0,
             scrollY: 0,
             onclone: (clonedDoc: Document) => {
@@ -1920,18 +1923,20 @@ ${chunkEn}`;
               const clonedAppRoot = clonedDoc.getElementById('root');
               if (clonedAppRoot) clonedAppRoot.style.display = 'none';
               clonedDoc.documentElement.style.background = '#ffffff';
+              clonedDoc.documentElement.style.margin = '0';
+              clonedDoc.documentElement.style.padding = '0';
               clonedDoc.body.style.background = '#ffffff';
               clonedDoc.body.style.margin = '0';
               clonedDoc.body.style.padding = '0';
               const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
               if (overlay) {
                 overlay.style.cssText =
-                  'position:static;opacity:1;width:720px;height:auto;overflow:visible;background:#ffffff;';
+                  'position:static;left:0;top:0;opacity:1;width:718px;height:auto;overflow:visible;margin:0;padding:0;background:#ffffff;';
               }
               const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
               if (box) {
                 box.style.cssText =
-                  'position:static;width:720px;height:auto;overflow:visible;margin:0;background:#ffffff;';
+                  'position:static;left:0;top:0;width:718px;height:auto;overflow:visible;margin:0;padding:0;background:#ffffff;';
               }
             },
           },

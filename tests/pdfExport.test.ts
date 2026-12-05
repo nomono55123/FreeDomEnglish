@@ -38,28 +38,30 @@ test('buildPdfFilename uses article title and sanitizes illegal characters', () 
   assert.equal(buildPdfFilename('', ''), 'Hydrogen_精讀講義.pdf');
 });
 
-test('buildPdfBodyHtml includes article title, quiz questions, answers, sentences, and avoids oklch', () => {
+test('buildPdfBodyHtml includes title, summary, note, quotes, quiz, and puts source URL at the bottom', () => {
   const html = buildPdfBodyHtml({
     article: sampleArticle,
     noteText: '睡飽很重要',
     capturedIds: ['s2'],
-    vocabWords: ['metabolic'],
     quizAnswers: { 0: 1 },
     topic: '科學大腦',
   });
 
   assert.match(html, /為何睡眠能清理大腦毒素/);
   assert.doesNotMatch(html, /費曼內化筆記/);
+  assert.match(html, /深層睡眠能沖走代謝廢物/);
+  assert.match(html, /睡飽很重要/);
+  assert.match(html, /Fluid flushes out metabolic waste\./);
   assert.match(html, /What happens in the brain during deep sleep\?/);
-  assert.match(html, /It clears metabolic waste\./);
   assert.match(html, /你的作答：B（正確）/);
-  assert.match(html, /深層睡眠會沖走大腦白天累積的代謝廢物/);
-  assert.match(html, /While you sleep, your brain is active\./);
-  assert.match(html, /<mark[^>]*>metabolic<\/mark>/);
+  assert.match(html, /https:\/\/example\.com\/sleep/);
+  // Source URL appears after quiz, at the bottom of the PDF
+  assert.ok(html.indexOf('https://example.com/sleep') > html.indexOf('What happens in the brain'));
+  assert.doesNotMatch(html, /中英對照精讀全文/);
   assert.doesNotMatch(html, /oklch/i);
 });
 
-test('buildNotionMarkdown includes quiz questions and explanation when present', () => {
+test('buildNotionMarkdown includes quiz questions and source URL', () => {
   const md = buildNotionMarkdown({
     article: sampleArticle,
     noteText: '我的筆記',
@@ -72,4 +74,5 @@ test('buildNotionMarkdown includes quiz questions and explanation when present',
   assert.match(md, /核心理解測驗/);
   assert.match(md, /What happens in the brain during deep sleep\?/);
   assert.match(md, /正解：B/);
+  assert.match(md, /https:\/\/example\.com\/sleep/);
 });
