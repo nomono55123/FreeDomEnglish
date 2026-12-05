@@ -1945,8 +1945,9 @@ ${chunkEn}`;
       }
 
       const pdfFile = new File([pdfBlob], safeFilename, { type: 'application/pdf' });
+      const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
       let shared = false;
-      if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      if (isMobileDevice && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
         try {
           await navigator.share({
             files: [pdfFile],
