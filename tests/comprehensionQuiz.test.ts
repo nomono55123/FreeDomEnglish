@@ -11,10 +11,10 @@ test('buildQuizPrompt includes article title and sentences', () => {
   assert.match(prompt, /3 to 5/);
 });
 
-test('parseQuizResponse parses valid JSON wrapped in markdown fences and caps at 5', () => {
+test('parseQuizResponse parses valid JSON wrapped in markdown fences, strips A)/B) prefixes, and caps at 5', () => {
   const raw = '```json\n' + JSON.stringify({
     questions: [
-      { question: 'Q1?', options: ['A1', 'B1', 'C1'], answerIndex: 1, explanation: '解析1' },
+      { question: 'Q1?', options: ['A) A1', 'B. B1', 'C: C1'], answerIndex: 1, explanation: '解析1' },
       { question: 'Q2?', options: ['A2', 'B2'], answerIndex: 0, explanation: 'invalid 2 options' },
       { question: 'Q3?', options: ['A3', 'B3', 'C3'], answerIndex: 5, explanation: 'invalid index' },
       { question: 'Q4?', options: ['A4', 'B4', 'C4'], answerIndex: 2, explanation: '解析4' },
@@ -24,6 +24,7 @@ test('parseQuizResponse parses valid JSON wrapped in markdown fences and caps at
   const parsed = parseQuizResponse(raw);
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].question, 'Q1?');
+  assert.deepEqual(parsed[0].options, ['A1', 'B1', 'C1']);
   assert.equal(parsed[0].answerIndex, 1);
   assert.equal(parsed[1].question, 'Q4?');
 });

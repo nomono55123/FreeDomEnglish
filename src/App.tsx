@@ -65,6 +65,7 @@ import {
   ChevronUp,
   RotateCcw,
 } from 'lucide-react';
+import { normalizeSourceUrlInput } from './lib/pdfExport';
 import {
   INITIAL_ARTICLES,
   INITIAL_VOCAB,
@@ -423,6 +424,8 @@ export default function App() {
   const [isRecordingNote, setIsRecordingNote] = useState(false);
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [editingSourceUrlArticleId, setEditingSourceUrlArticleId] = useState<string | null>(null);
+  const [editingSourceUrlValue, setEditingSourceUrlValue] = useState<string>('');
   const [showSkeletonBox, setShowSkeletonBox] = useState(false);
   const [showPersonalNoteBox, setShowPersonalNoteBox] = useState(false);
   const [showShadowingBar, setShowShadowingBar] = useState(false);
@@ -1894,43 +1897,62 @@ ${chunkEn}`;
     });
 
     setIsExportingPdf(true);
-    let container: HTMLDivElement | null = null;
 
     try {
       const html2pdf = await loadHtml2Pdf();
-      container = document.createElement('div');
+      const measureHost = document.createElement('div');
+      measureHost.style.cssText =
+        'position:absolute;left:0;top:0;width:718px;visibility:hidden;pointer-events:none;z-index:-1;-webkit-text-size-adjust:100%;text-size-adjust:100%;';
+      const container = document.createElement('div');
       container.id = 'hydrogen-pdf-export-root';
       container.style.cssText =
-        'position:fixed;left:0;top:0;width:720px;z-index:-1;pointer-events:none;background:#ffffff;color:#18181b;padding:28px 32px;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
+        'width:718px;background:#ffffff;color:#18181b;padding:20px 24px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;-webkit-text-size-adjust:100%;text-size-adjust:100%;';
       container.innerHTML = bodyHtml;
-      document.body.appendChild(container);
-
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      measureHost.appendChild(container);
+      document.body.appendChild(measureHost);
+      const measuredHeight = Math.max(
+        container.scrollHeight,
+        Math.ceil(container.getBoundingClientRect().height),
+        200
+      );
+      measureHost.remove();
+      const contentHeight = measuredHeight + 16;
+      const safeScale = Math.max(0.8, Math.min(1.5, 4000 / contentHeight));
 
       const worker = html2pdf()
         .set({
           margin: [10, 10, 10, 10],
           filename: safeFilename,
-          image: { type: 'jpeg', quality: 0.95 },
+          image: { type: 'jpeg', quality: 0.94 },
           html2canvas: {
-            scale: 2,
+            scale: safeScale,
             useCORS: true,
             backgroundColor: '#ffffff',
-            windowWidth: 720,
+            width: 718,
+            height: contentHeight,
+            windowWidth: 718,
+            windowHeight: contentHeight,
+            x: 0,
+            y: 0,
             scrollX: 0,
             scrollY: 0,
             onclone: (clonedDoc: Document) => {
               clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
               const clonedAppRoot = clonedDoc.getElementById('root');
               if (clonedAppRoot) clonedAppRoot.style.display = 'none';
-              clonedDoc.body.style.background = '#ffffff';
-              clonedDoc.body.style.margin = '0';
-              clonedDoc.body.style.padding = '0';
-              const clonedPdf = clonedDoc.getElementById('hydrogen-pdf-export-root');
-              if (clonedPdf) {
-                clonedPdf.style.position = 'static';
-                clonedPdf.style.zIndex = '1';
-                clonedPdf.style.margin = '0 auto';
+              clonedDoc.documentElement.style.cssText =
+                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
+              clonedDoc.body.style.cssText =
+                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
+              const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
+              if (overlay) {
+                overlay.style.cssText =
+                  `position:static;left:0;top:0;opacity:1;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
+              }
+              const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
+              if (box) {
+                box.style.cssText =
+                  `position:static;left:0;top:0;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
               }
             },
           },
@@ -1944,12 +1966,12 @@ ${chunkEn}`;
       }
 
       const pdfFile = new File([pdfBlob], safeFilename, { type: 'application/pdf' });
+      const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
       let shared = false;
-      if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      if (isMobileDevice && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
         try {
           await navigator.share({
             files: [pdfFile],
-            title: currentArticle.title || safeFilename,
           });
           shared = true;
         } catch (shareErr: any) {
@@ -1997,7 +2019,6 @@ ${chunkEn}`;
 </html>`);
       printWin.document.close();
     } finally {
-      container?.remove();
       setIsExportingPdf(false);
     }
   };
@@ -2566,6 +2587,101 @@ ${chunkEn}`;
             </div>
           )}
         </div>
+
+        {/* 最底部：🔗 原文網址（可點擊開啟與手動補上／編輯） */}
+        {(() => {
+          const isEditingUrl = editingSourceUrlArticleId === currentArticle.id;
+          const normalizedCurrent = normalizeSourceUrlInput(currentArticle.sourceUrl || '');
+          const displayUrl = normalizedCurrent.ok ? normalizedCurrent.url : undefined;
+          return (
+            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>🔗 原文網址</span>
+                </span>
+                {!isEditingUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSourceUrlArticleId(currentArticle.id);
+                      setEditingSourceUrlValue(currentArticle.sourceUrl || '');
+                    }}
+                    className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    {displayUrl ? '編輯' : '補上網址'}
+                  </button>
+                )}
+              </div>
+
+              {isEditingUrl ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const res = normalizeSourceUrlInput(editingSourceUrlValue);
+                    if (!res.ok) {
+                      showToast('請輸入有效的 http:// 或 https:// 網址');
+                      return;
+                    }
+                    const targetId = currentArticle.id;
+                    setArticles((prev) =>
+                      prev.map((a) => (a.id === targetId ? { ...a, sourceUrl: res.url } : a))
+                    );
+                    setEditingSourceUrlArticleId(null);
+                    showToast(res.url ? '✅ 已更新原文網址，輸出 PDF 將附於文末' : '已清除原文網址');
+                  }}
+                  className="space-y-2"
+                >
+                  <input
+                    type="text"
+                    inputMode="url"
+                    autoFocus
+                    value={editingSourceUrlValue}
+                    onChange={(e) => setEditingSourceUrlValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setEditingSourceUrlArticleId(null);
+                      }
+                    }}
+                    placeholder="貼上原文網址（如 https://...，留空可清除）"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingSourceUrlArticleId(null)}
+                      className="px-3 py-1.5 rounded-full text-xs text-zinc-400 hover:text-zinc-200 border border-zinc-800 hover:border-zinc-700 transition inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      取消
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 rounded-full text-xs font-medium bg-amber-300 hover:bg-amber-200 text-zinc-950 transition inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      儲存網址
+                    </button>
+                  </div>
+                </form>
+              ) : displayUrl ? (
+                <a
+                  href={displayUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block text-xs text-amber-300/90 hover:text-amber-200 underline underline-offset-2 break-all leading-relaxed"
+                >
+                  {displayUrl}
+                </a>
+              ) : (
+                <p className="text-xs text-zinc-500 leading-relaxed">
+                  尚未填寫原文網址（補上後輸出 PDF 會自動附在文末）
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };

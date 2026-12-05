@@ -53,7 +53,10 @@ export function parseQuizResponse(rawText: string): QuizQuestion[] {
       const rawOptions = Array.isArray(q.options) ? q.options : [];
       const options = rawOptions
         .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
-        .map((o) => o.trim())
+        .map((o) => {
+          const trimmed = o.trim();
+          return trimmed.replace(/^[A-Ca-c][.):：\s]+/, '').trim() || trimmed;
+        })
         .slice(0, 3);
       const ans = typeof q.answerIndex === 'number' && Number.isInteger(q.answerIndex) ? q.answerIndex : -1;
       const explanation = typeof q.explanation === 'string' ? q.explanation.trim() : '';

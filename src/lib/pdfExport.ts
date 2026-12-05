@@ -29,28 +29,16 @@ export interface ExportDocumentParams {
 }
 
 export function buildPdfBodyHtml(params: ExportDocumentParams): string {
-  const { article, noteText, capturedIds, vocabWords = [], quizAnswers = {}, topic } = params;
-  const vocabWordsSet = new Set(vocabWords.map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const { article, noteText, capturedIds, quizAnswers = {}, topic } = params;
   const capturedSet = new Set(capturedIds);
   const capturedSentences = article.sentences.filter((s) => capturedSet.has(s.id));
   const quizList = article.quiz || [];
 
-  const highlightVocab = (enText: string) =>
-    enText
-      .split(' ')
-      .map((w) => {
-        const clean = w.replace(/[^a-zA-Z-]/g, '').toLowerCase();
-        return vocabWordsSet.has(clean)
-          ? `<mark style="background:#fef3c7;color:#18181b;padding:0 3px;border-radius:3px;">${escapeHtml(w)}</mark>`
-          : escapeHtml(w);
-      })
-      .join(' ');
-
   const quizHtml =
     quizList.length > 0
       ? `
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin-bottom:16px;">
-        <div style="font-size:13px;font-weight:700;color:#b45309;margin-bottom:10px;">🎯 核心理解測驗（共 ${quizList.length} 題）</div>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin-bottom:10px;">
+        <div style="font-size:12.5px;font-weight:700;color:#b45309;margin-bottom:8px;">🎯 核心理解測驗（共 ${quizList.length} 題）</div>
         ${quizList
           .map((q, qIdx) => {
             const picked = quizAnswers[qIdx];
@@ -64,11 +52,11 @@ export function buildPdfBodyHtml(params: ExportDocumentParams): string {
               : `正解：${rightLetter}`;
 
             return `
-              <div style="margin-bottom:12px;padding:10px 12px;background:#ffffff;border:1px solid #e4e4e7;border-radius:8px;page-break-inside:avoid;break-inside:avoid;">
-                <div style="font-size:13px;font-weight:600;color:#18181b;line-height:1.5;margin-bottom:6px;">
+              <div style="margin-bottom:8px;padding:8px 10px;background:#ffffff;border:1px solid #e4e4e7;border-radius:8px;page-break-inside:avoid;break-inside:avoid;">
+                <div style="font-size:12.5px;font-weight:600;color:#18181b;line-height:1.45;margin-bottom:5px;">
                   Q${qIdx + 1}. ${escapeHtml(q.question)}
                 </div>
-                <div style="margin-bottom:6px;">
+                <div style="margin-bottom:5px;">
                   ${q.options
                     .map((opt, oIdx) => {
                       const letter = String.fromCharCode(65 + oIdx);
@@ -77,11 +65,11 @@ export function buildPdfBodyHtml(params: ExportDocumentParams): string {
                       const optBg = isRight ? '#ecfdf5' : isPicked ? '#fff1f2' : '#fafafa';
                       const optBorder = isRight ? '#34d399' : isPicked ? '#fb7185' : '#e4e4e7';
                       const optColor = isRight ? '#065f46' : isPicked ? '#9f1239' : '#3f3f46';
-                      return `<div style="font-size:12px;line-height:1.5;padding:4px 8px;margin-bottom:4px;border-radius:6px;background:${optBg};border:1px solid ${optBorder};color:${optColor};"><strong>${letter}.</strong> ${escapeHtml(opt)}</div>`;
+                      return `<div style="font-size:11.5px;line-height:1.4;padding:3px 8px;margin-bottom:3px;border-radius:6px;background:${optBg};border:1px solid ${optBorder};color:${optColor};"><strong>${letter}.</strong> ${escapeHtml(opt)}</div>`;
                     })
                     .join('')}
                 </div>
-                <div style="font-size:11.5px;line-height:1.55;color:#92400e;background:#fffbeb;padding:6px 8px;border-radius:6px;">
+                <div style="font-size:11px;line-height:1.45;color:#92400e;background:#fffbeb;padding:5px 8px;border-radius:6px;">
                   <strong>${escapeHtml(statusText)}</strong> · 💡 ${escapeHtml(q.explanation)}
                 </div>
               </div>
@@ -91,57 +79,42 @@ export function buildPdfBodyHtml(params: ExportDocumentParams): string {
       </div>`
       : '';
 
-  const sentencesHtml = article.sentences
-    .map((s, idx) => {
-      const isStar = capturedSet.has(s.id);
-      return `
-        <div style="margin-bottom:12px;padding:10px 12px;border-left:3px solid ${
-          isStar ? '#f59e0b' : '#e4e4e7'
-        };background:${isStar ? '#fffbeb' : '#fafafa'};page-break-inside:avoid;break-inside:avoid;">
-          <div style="font-size:13.5px;line-height:1.65;color:#18181b;font-weight:500;">
-            <span style="color:#71717a;font-size:11px;margin-right:6px;">${idx + 1}.</span>
-            ${isStar ? '<span style="margin-right:4px;">💡</span>' : ''}${highlightVocab(s.en)}
-          </div>
-          <div style="font-size:12.5px;line-height:1.6;color:#52525b;margin-top:4px;">
-            ${escapeHtml(cleanZhPrefix(s.zh))}
-          </div>
-        </div>`;
-    })
-    .join('');
+  const sourceUrlHtml = article.sourceUrl
+    ? `
+      <div style="border-top:1px solid #e4e4e7;padding-top:10px;margin-top:6px;page-break-inside:avoid;break-inside:avoid;">
+        <div style="font-size:11px;font-weight:700;color:#52525b;margin-bottom:3px;">🔗 原文網址</div>
+        <a href="${escapeHtml(article.sourceUrl)}" style="font-size:11px;color:#b45309;word-break:break-all;text-decoration:underline;">${escapeHtml(article.sourceUrl)}</a>
+      </div>`
+    : '';
 
   return `
-    <div style="border-bottom:2px solid #18181b;padding-bottom:12px;margin-bottom:16px;">
-      <div style="display:inline-block;font-size:11px;background:#f4f4f5;color:#52525b;padding:2px 8px;border-radius:99px;margin-bottom:6px;">
+    <div style="border-bottom:2px solid #18181b;padding-bottom:10px;margin-bottom:12px;">
+      <div style="display:inline-block;font-size:11px;background:#f4f4f5;color:#52525b;padding:2px 8px;border-radius:99px;margin-bottom:4px;">
         ${escapeHtml(topic)} · ${escapeHtml(article.level)} · ${escapeHtml(article.duration)}
       </div>
-      <h1 style="font-size:20px;margin:4px 0;line-height:1.4;color:#18181b;font-weight:700;">${escapeHtml(article.title)}</h1>
+      <h1 style="font-size:19px;margin:2px 0;line-height:1.35;color:#18181b;font-weight:700;">${escapeHtml(article.title)}</h1>
       ${
         article.titleEn && article.titleEn !== article.title
-          ? `<p style="font-size:13px;color:#71717a;margin:0 0 6px 0;">${escapeHtml(article.titleEn)}</p>`
-          : ''
-      }
-      ${
-        article.sourceUrl
-          ? `<div style="font-size:11px;color:#b45309;word-break:break-all;">原文出處：${escapeHtml(article.sourceUrl)}</div>`
+          ? `<p style="font-size:12.5px;color:#71717a;margin:0;">${escapeHtml(article.titleEn)}</p>`
           : ''
       }
     </div>
 
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin-bottom:16px;page-break-inside:avoid;break-inside:avoid;">
-      <div style="font-size:12px;font-weight:700;color:#b45309;margin-bottom:6px;">✨ AI 概略骨架 · 一句話核心</div>
-      <p style="font-size:12.5px;line-height:1.65;margin:0;color:#334155;">${escapeHtml(article.summary)}</p>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin-bottom:12px;page-break-inside:avoid;break-inside:avoid;">
+      <div style="font-size:11.5px;font-weight:700;color:#b45309;margin-bottom:4px;">✨ AI 概略骨架 · 一句話核心</div>
+      <p style="font-size:12px;line-height:1.55;margin:0;color:#334155;">${escapeHtml(article.summary)}</p>
       ${
         noteText.trim()
-          ? `<div style="font-size:12px;font-weight:700;color:#b45309;margin-top:10px;margin-bottom:4px;">📝 我的費曼重新詮釋</div><p style="font-size:12.5px;line-height:1.65;margin:0;color:#334155;">${escapeHtml(noteText)}</p>`
+          ? `<div style="font-size:11.5px;font-weight:700;color:#b45309;margin-top:8px;margin-bottom:3px;">📝 我的重新詮釋</div><p style="font-size:12px;line-height:1.55;margin:0;color:#334155;">${escapeHtml(noteText)}</p>`
           : ''
       }
       ${
         capturedSentences.length > 0
-          ? `<div style="font-size:12px;font-weight:700;color:#b45309;margin-top:10px;margin-bottom:4px;">💡 標記靈感金句（${capturedSentences.length} 句）</div>` +
+          ? `<div style="font-size:11.5px;font-weight:700;color:#b45309;margin-top:8px;margin-bottom:3px;">💡 標記靈感金句（${capturedSentences.length} 句）</div>` +
             capturedSentences
               .map(
                 (s) =>
-                  `<p style="font-size:12.5px;line-height:1.6;margin:4px 0 0 0;color:#334155;">• ${escapeHtml(cleanZhPrefix(s.zh))}（${escapeHtml(s.en)}）</p>`
+                  `<p style="font-size:12px;line-height:1.5;margin:3px 0 0 0;color:#334155;">• ${escapeHtml(cleanZhPrefix(s.zh))}（${escapeHtml(s.en)}）</p>`
               )
               .join('')
           : ''
@@ -149,9 +122,7 @@ export function buildPdfBodyHtml(params: ExportDocumentParams): string {
     </div>
 
     ${quizHtml}
-
-    <div style="font-size:14px;font-weight:700;margin:16px 0 10px 0;color:#18181b;">中英對照精讀全文（螢光標記為生字庫單字）</div>
-    ${sentencesHtml}
+    ${sourceUrlHtml}
   `;
 }
 
@@ -179,9 +150,7 @@ export function buildNotionMarkdown(params: Omit<ExportDocumentParams, 'vocabWor
           .join('\n\n')}\n`
       : '';
 
-  return `# ${article.title} (${article.titleEn}) [${topic} · ${article.level}]${
-    article.sourceUrl ? `\n來源網址：${article.sourceUrl}` : ''
-  }
+  return `# ${article.title} (${article.titleEn}) [${topic} · ${article.level}]
 
 ## 精華內容（AI 概略骨架）
 - **一句話核心**：${article.summary}
@@ -189,6 +158,33 @@ export function buildNotionMarkdown(params: Omit<ExportDocumentParams, 'vocabWor
 ${capturedSentences.map((s) => `  - ${cleanZhPrefix(cleanZhPrefix(s.zh))}（${s.en}）`).join('\n') || '  - （尚未標記金句）'}
 ${quizSection}
 ## 我的重新詮釋（費曼內化）
-${noteText || '（尚未填寫心得）'}
-`;
+${noteText || '（尚未填寫心得）'}${
+    article.sourceUrl ? `\n\n## 原文網址\n${article.sourceUrl}\n` : '\n'
+  }`;
+}
+
+export type SourceUrlNormalizationResult =
+  | { ok: true; url?: string }
+  | { ok: false };
+
+export function normalizeSourceUrlInput(raw: string): SourceUrlNormalizationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, url: undefined };
+  }
+  const withProtocol = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false };
+  }
 }
