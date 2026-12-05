@@ -28,6 +28,12 @@ import {
   cleanPendingVocabMeaning,
 } from './lib/accountStorage';
 import {
+  buildPdfFilename,
+  buildPdfBodyHtml,
+  buildNotionMarkdown,
+  escapeHtml,
+} from './lib/pdfExport';
+import {
   Play,
   Pause,
   Square,
@@ -416,6 +422,7 @@ export default function App() {
 
   const [isRecordingNote, setIsRecordingNote] = useState(false);
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showSkeletonBox, setShowSkeletonBox] = useState(false);
   const [showPersonalNoteBox, setShowPersonalNoteBox] = useState(false);
   const [showShadowingBar, setShowShadowingBar] = useState(false);
@@ -1838,119 +1845,149 @@ ${chunkEn}`;
   };
 
   const copyNotionMarkdown = () => {
-    const capturedSentences = currentArticle.sentences.filter((s) => capturedIds.includes(s.id));
-    const md = `# ${currentArticle.title} (${currentArticle.titleEn}) [${(currentArticle as any).topic || '國際物語'} · ${currentArticle.level}]${
-      currentArticle.sourceUrl ? `\n來源網址：${currentArticle.sourceUrl}` : ''
-    }
-
-## 精華內容（AI 概略骨架）
-- **一句話核心**：${currentArticle.summary}
-- **標記金句**：
-${capturedSentences.map((s) => `  - ${cleanZhPrefix(cleanZhPrefix(s.zh))}（${s.en}）`).join('\n') || '  - （尚未標記金句）'}
-
-## 我的重新詮釋（費曼內化）
-${userNotes[currentArticle.id] || '（尚未填寫心得）'}
-`;
+    const artTopic = (currentArticle as any).topic || '國際物語';
+    const md = buildNotionMarkdown({
+      article: currentArticle,
+      noteText: userNotes[currentArticle.id] || '',
+      capturedIds,
+      quizAnswers: quizAnswers[currentArticle.id] || {},
+      topic: artTopic,
+    });
     navigator.clipboard.writeText(md);
     showToast('📋 已複製 Notion 筆記格式！');
   };
 
-  const exportToPdf = () => {
+  const loadHtml2Pdf = (): Promise<any> =>
+    new Promise((resolve, reject) => {
+      if ((window as any).html2pdf) {
+        resolve((window as any).html2pdf);
+        return;
+      }
+      const existing = document.querySelector('script[data-hydrogen-html2pdf="1"]') as HTMLScriptElement | null;
+      if (existing) {
+        existing.addEventListener('load', () => resolve((window as any).html2pdf), { once: true });
+        existing.addEventListener('error', () => reject(new Error('無法載入 PDF 產生器')), { once: true });
+        return;
+      }
+      const script = document.createElement('script');
+      script.dataset.hydrogenHtml2pdf = '1';
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js';
+      script.onload = () => resolve((window as any).html2pdf);
+      script.onerror = () => reject(new Error('無法載入 PDF 產生器'));
+      document.head.appendChild(script);
+    });
+
+  const exportToPdf = async () => {
+    if (isExportingPdf) return;
     setIsPlaying(false);
-    window.speechSynthesis.cancel();
-    const capturedSentences = currentArticle.sentences.filter((s) => capturedIds.includes(s.id));
-    const noteText = userNotes[currentArticle.id] || '';
-    const vocabWordsSet = new Set(vocabList.map((v) => v.word.toLowerCase()));
+    try { window.speechSynthesis.cancel(); } catch {}
+
     const artTopic = (currentArticle as any).topic || '國際物語';
+    const safeFilename = buildPdfFilename(currentArticle.title, currentArticle.titleEn);
+    const bodyHtml = buildPdfBodyHtml({
+      article: currentArticle,
+      noteText: userNotes[currentArticle.id] || '',
+      capturedIds,
+      vocabWords: vocabList.map((v) => v.word),
+      quizAnswers: quizAnswers[currentArticle.id] || {},
+      topic: artTopic,
+    });
 
-    const escapeHtml = (str: string) =>
-      str
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+    setIsExportingPdf(true);
+    let container: HTMLDivElement | null = null;
 
-    const highlightVocab = (enText: string) =>
-      enText
-        .split(' ')
-        .map((w) => {
-          const clean = w.replace(/[^a-zA-Z-]/g, '').toLowerCase();
-          return vocabWordsSet.has(clean)
-            ? `<mark style="background:#fef3c7;padding:0 3px;border-radius:3px;">${escapeHtml(w)}</mark>`
-            : escapeHtml(w);
+    try {
+      const html2pdf = await loadHtml2Pdf();
+      container = document.createElement('div');
+      container.id = 'hydrogen-pdf-export-root';
+      container.style.cssText =
+        'position:fixed;left:0;top:0;width:720px;z-index:-1;pointer-events:none;background:#ffffff;color:#18181b;padding:28px 32px;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
+      container.innerHTML = bodyHtml;
+      document.body.appendChild(container);
+
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      const worker = html2pdf()
+        .set({
+          margin: [10, 10, 10, 10],
+          filename: safeFilename,
+          image: { type: 'jpeg', quality: 0.95 },
+          html2canvas: {
+            scale: 2,
+            useCORS: true,
+            backgroundColor: '#ffffff',
+            windowWidth: 720,
+            scrollX: 0,
+            scrollY: 0,
+            onclone: (clonedDoc: Document) => {
+              clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
+              const clonedAppRoot = clonedDoc.getElementById('root');
+              if (clonedAppRoot) clonedAppRoot.style.display = 'none';
+              clonedDoc.body.style.background = '#ffffff';
+              clonedDoc.body.style.margin = '0';
+              clonedDoc.body.style.padding = '0';
+              const clonedPdf = clonedDoc.getElementById('hydrogen-pdf-export-root');
+              if (clonedPdf) {
+                clonedPdf.style.position = 'static';
+                clonedPdf.style.zIndex = '1';
+                clonedPdf.style.margin = '0 auto';
+              }
+            },
+          },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
         })
-        .join(' ');
+        .from(container);
 
-    const sentencesHtml = currentArticle.sentences
-      .map((s, idx) => {
-        const isStar = capturedIds.includes(s.id);
-        return `
-          <div style="margin-bottom:14px;padding:10px 12px;border-left:3px solid ${
-            isStar ? '#f59e0b' : '#e4e4e7'
-          };background:${isStar ? '#fffbeb' : '#fafafa'};page-break-inside:avoid;break-inside:avoid;">
-            <div style="font-size:13.5px;line-height:1.65;color:#18181b;font-weight:500;">
-              <span style="color:#a1a1aa;font-size:11px;margin-right:6px;">${idx + 1}.</span>
-              ${isStar ? '<span style="margin-right:4px;">💡</span>' : ''}${highlightVocab(s.en)}
-            </div>
-            <div style="font-size:12.5px;line-height:1.6;color:#52525b;margin-top:4px;">
-              ${escapeHtml(cleanZhPrefix(s.zh))}
-            </div>
-          </div>`;
-      })
-      .join('');
+      const pdfBlob: Blob = await worker.outputPdf('blob');
+      if (!pdfBlob || pdfBlob.size === 0) {
+        throw new Error('Generated empty PDF blob');
+      }
 
-    const printWin = window.open('', '_blank', 'width=860,height=900');
-    if (!printWin) {
-      showToast('⚠️ 請允許瀏覽器開啟彈出視窗以產生 PDF');
-      return;
-    }
+      const pdfFile = new File([pdfBlob], safeFilename, { type: 'application/pdf' });
+      let shared = false;
+      if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+        try {
+          await navigator.share({
+            files: [pdfFile],
+            title: currentArticle.title || safeFilename,
+          });
+          shared = true;
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') {
+            shared = true;
+          }
+        }
+      }
 
-    printWin.document.write(`<!doctype html>
+      if (!shared) {
+        const url = URL.createObjectURL(pdfBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeFilename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showToast(`📄 已匯出 ${safeFilename}`);
+      }
+    } catch {
+      const printWin = window.open('', '_blank', 'width=860,height=900');
+      if (!printWin) {
+        showToast('⚠️ 無法直接產生 PDF，請允許開啟視窗或稍後再試');
+        return;
+      }
+      printWin.document.write(`<!doctype html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(currentArticle.title)} - Hydrogen 雙語精讀講義</title>
+  <title>${escapeHtml(currentArticle.title || 'Hydrogen 雙語精讀講義')}</title>
   <style>
     @page { size: A4; margin: 16mm 15mm; }
-    body { font-family: "Noto Sans TC", "Microsoft JhengHei", -apple-system, sans-serif; color: #18181b; margin: 0; padding: 0; }
-    .header { border-bottom: 2px solid #18181b; padding-bottom: 12px; margin-bottom: 18px; }
-    .badge { display: inline-block; font-size: 11px; background: #f4f4f5; color: #52525b; padding: 2px 8px; border-radius: 99px; margin-bottom: 6px; }
-    h1 { font-size: 20px; margin: 4px 0; line-height: 1.4; }
-    .en-title { font-size: 13px; color: #71717a; margin: 0 0 6px 0; }
-    .url { font-size: 11px; color: #b45309; word-break: break-all; }
-    .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; page-break-inside: avoid; break-inside: avoid; }
-    .box-title { font-size: 12px; font-weight: 700; color: #b45309; margin-bottom: 6px; }
-    .box p { font-size: 12.5px; line-height: 1.65; margin: 0; color: #334155; }
-    .section-title { font-size: 14px; font-weight: 700; margin: 18px 0 10px 0; color: #18181b; }
+    body { font-family: "Noto Sans TC", "Microsoft JhengHei", -apple-system, sans-serif; color: #18181b; margin: 0; padding: 0; background: #ffffff; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <span class="badge">${escapeHtml(artTopic)} · ${escapeHtml(currentArticle.level)} · ${escapeHtml(currentArticle.duration)}</span>
-    <h1>${escapeHtml(currentArticle.title)}</h1>
-    ${currentArticle.titleEn && currentArticle.titleEn !== currentArticle.title ? `<p class="en-title">${escapeHtml(currentArticle.titleEn)}</p>` : ''}
-    ${currentArticle.sourceUrl ? `<div class="url">原文出處：${escapeHtml(currentArticle.sourceUrl)}</div>` : ''}
-  </div>
-
-  <div class="box">
-    <div class="box-title">✨ AI 概略骨架 · 一句話核心</div>
-    <p>${escapeHtml(currentArticle.summary)}</p>
-    ${
-      noteText
-        ? `<div class="box-title" style="margin-top:10px;">📝 我的費曼重新詮釋</div><p>${escapeHtml(noteText)}</p>`
-        : ''
-    }
-    ${
-      capturedSentences.length > 0
-        ? `<div class="box-title" style="margin-top:10px;">💡 標記靈感金句（${capturedSentences.length} 句）</div>` +
-          capturedSentences.map((s) => `<p style="margin-top:4px;">• ${escapeHtml(cleanZhPrefix(s.zh))}（${escapeHtml(s.en)}）</p>`).join('')
-        : ''
-    }
-  </div>
-
-  <div class="section-title">中英對照精讀全文（螢光標記為生字庫單字）</div>
-  ${sentencesHtml}
-
+  ${bodyHtml}
   <script>
     window.onload = function() {
       setTimeout(function() { window.print(); }, 250);
@@ -1958,7 +1995,11 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
   </script>
 </body>
 </html>`);
-    printWin.document.close();
+      printWin.document.close();
+    } finally {
+      container?.remove();
+      setIsExportingPdf(false);
+    }
   };
 
   const quizWaitMs = (ms: number, sessionId: number): Promise<boolean> =>
@@ -2286,10 +2327,11 @@ ${userNotes[currentArticle.id] || '（尚未填寫心得）'}
           <div className="flex items-center gap-1.5">
             <button
               onClick={exportToPdf}
-              className="flex items-center gap-1 text-xs bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-2.5 py-1.5 rounded-full transition cursor-pointer"
+              disabled={isExportingPdf}
+              className="flex items-center gap-1 text-xs bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-2.5 py-1.5 rounded-full transition disabled:opacity-50 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
-              輸出 PDF
+              {isExportingPdf ? '生成 PDF 中...' : '輸出 PDF'}
             </button>
             <button
               onClick={copyNotionMarkdown}

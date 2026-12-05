@@ -1,0 +1,75 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildPdfFilename,
+  buildPdfBodyHtml,
+  buildNotionMarkdown,
+} from '../src/lib/pdfExport.ts';
+import type { Article } from '../src/data/mockData.ts';
+
+const sampleArticle: Article = {
+  id: 'art-123',
+  title: '為何睡眠能清理大腦毒素',
+  titleEn: 'Why Sleep Clears Brain Toxins',
+  duration: '2 分鐘',
+  level: 'Easy',
+  isStarred: false,
+  sourceUrl: 'https://example.com/sleep',
+  summary: '深層睡眠能沖走代謝廢物。',
+  keywords: ['sleep', 'brain'],
+  sentences: [
+    { id: 's1', en: 'While you sleep, your brain is active.', zh: '當你睡覺時，大腦依然活躍。' },
+    { id: 's2', en: 'Fluid flushes out metabolic waste.', zh: '液體會沖走代謝廢物。' },
+  ],
+  quiz: [
+    {
+      question: 'What happens in the brain during deep sleep?',
+      options: ['It stops completely.', 'It clears metabolic waste.', 'It forgets memories.'],
+      answerIndex: 1,
+      explanation: '深層睡眠會沖走大腦白天累積的代謝廢物。',
+    },
+  ],
+};
+
+test('buildPdfFilename uses article title and sanitizes illegal characters', () => {
+  assert.equal(buildPdfFilename('為何睡眠能清理大腦毒素'), '為何睡眠能清理大腦毒素.pdf');
+  assert.equal(buildPdfFilename('A/B:C*D?'), 'A_B_C_D_.pdf');
+  assert.equal(buildPdfFilename('', 'Why Sleep Clears Brain Toxins'), 'Why Sleep Clears Brain Toxins.pdf');
+  assert.equal(buildPdfFilename('', ''), 'Hydrogen_精讀講義.pdf');
+});
+
+test('buildPdfBodyHtml includes article title, quiz questions, answers, sentences, and avoids oklch', () => {
+  const html = buildPdfBodyHtml({
+    article: sampleArticle,
+    noteText: '睡飽很重要',
+    capturedIds: ['s2'],
+    vocabWords: ['metabolic'],
+    quizAnswers: { 0: 1 },
+    topic: '科學大腦',
+  });
+
+  assert.match(html, /為何睡眠能清理大腦毒素/);
+  assert.doesNotMatch(html, /費曼內化筆記/);
+  assert.match(html, /What happens in the brain during deep sleep\?/);
+  assert.match(html, /It clears metabolic waste\./);
+  assert.match(html, /你的作答：B（正確）/);
+  assert.match(html, /深層睡眠會沖走大腦白天累積的代謝廢物/);
+  assert.match(html, /While you sleep, your brain is active\./);
+  assert.match(html, /<mark[^>]*>metabolic<\/mark>/);
+  assert.doesNotMatch(html, /oklch/i);
+});
+
+test('buildNotionMarkdown includes quiz questions and explanation when present', () => {
+  const md = buildNotionMarkdown({
+    article: sampleArticle,
+    noteText: '我的筆記',
+    capturedIds: ['s1'],
+    quizAnswers: {},
+    topic: '科學大腦',
+  });
+
+  assert.match(md, /# 為何睡眠能清理大腦毒素/);
+  assert.match(md, /核心理解測驗/);
+  assert.match(md, /What happens in the brain during deep sleep\?/);
+  assert.match(md, /正解：B/);
+});
