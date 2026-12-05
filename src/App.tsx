@@ -1897,11 +1897,24 @@ ${chunkEn}`;
 
     try {
       const html2pdf = await loadHtml2Pdf();
+      const measureHost = document.createElement('div');
+      measureHost.style.cssText =
+        'position:absolute;left:0;top:0;width:718px;visibility:hidden;pointer-events:none;z-index:-1;-webkit-text-size-adjust:100%;text-size-adjust:100%;';
       const container = document.createElement('div');
       container.id = 'hydrogen-pdf-export-root';
       container.style.cssText =
-        'width:718px;background:#ffffff;color:#18181b;padding:20px 24px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
+        'width:718px;background:#ffffff;color:#18181b;padding:20px 24px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;-webkit-text-size-adjust:100%;text-size-adjust:100%;';
       container.innerHTML = bodyHtml;
+      measureHost.appendChild(container);
+      document.body.appendChild(measureHost);
+      const measuredHeight = Math.max(
+        container.scrollHeight,
+        Math.ceil(container.getBoundingClientRect().height),
+        200
+      );
+      measureHost.remove();
+      const contentHeight = measuredHeight + 16;
+      const safeScale = Math.max(0.8, Math.min(1.5, 4000 / contentHeight));
 
       const worker = html2pdf()
         .set({
@@ -1909,11 +1922,13 @@ ${chunkEn}`;
           filename: safeFilename,
           image: { type: 'jpeg', quality: 0.94 },
           html2canvas: {
-            scale: 1.5,
+            scale: safeScale,
             useCORS: true,
             backgroundColor: '#ffffff',
             width: 718,
+            height: contentHeight,
             windowWidth: 718,
+            windowHeight: contentHeight,
             x: 0,
             y: 0,
             scrollX: 0,
@@ -1922,21 +1937,19 @@ ${chunkEn}`;
               clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
               const clonedAppRoot = clonedDoc.getElementById('root');
               if (clonedAppRoot) clonedAppRoot.style.display = 'none';
-              clonedDoc.documentElement.style.background = '#ffffff';
-              clonedDoc.documentElement.style.margin = '0';
-              clonedDoc.documentElement.style.padding = '0';
-              clonedDoc.body.style.background = '#ffffff';
-              clonedDoc.body.style.margin = '0';
-              clonedDoc.body.style.padding = '0';
+              clonedDoc.documentElement.style.cssText =
+                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
+              clonedDoc.body.style.cssText =
+                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
               const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
               if (overlay) {
                 overlay.style.cssText =
-                  'position:static;left:0;top:0;opacity:1;width:718px;height:auto;overflow:visible;margin:0;padding:0;background:#ffffff;';
+                  `position:static;left:0;top:0;opacity:1;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
               }
               const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
               if (box) {
                 box.style.cssText =
-                  'position:static;left:0;top:0;width:718px;height:auto;overflow:visible;margin:0;padding:0;background:#ffffff;';
+                  `position:static;left:0;top:0;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
               }
             },
           },
