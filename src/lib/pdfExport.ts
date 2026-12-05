@@ -162,3 +162,29 @@ ${noteText || '（尚未填寫心得）'}${
     article.sourceUrl ? `\n\n## 原文網址\n${article.sourceUrl}\n` : '\n'
   }`;
 }
+
+export type SourceUrlNormalizationResult =
+  | { ok: true; url?: string }
+  | { ok: false };
+
+export function normalizeSourceUrlInput(raw: string): SourceUrlNormalizationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, url: undefined };
+  }
+  const withProtocol = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false };
+  }
+}

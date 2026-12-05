@@ -4,6 +4,7 @@ import {
   buildPdfFilename,
   buildPdfBodyHtml,
   buildNotionMarkdown,
+  normalizeSourceUrlInput,
 } from '../src/lib/pdfExport.ts';
 import type { Article } from '../src/data/mockData.ts';
 
@@ -75,4 +76,25 @@ test('buildNotionMarkdown includes quiz questions and source URL', () => {
   assert.match(md, /What happens in the brain during deep sleep\?/);
   assert.match(md, /正解：B/);
   assert.match(md, /https:\/\/example\.com\/sleep/);
+});
+
+test('normalizeSourceUrlInput trims, adds https when omitted, allows clearing, and rejects unsafe schemes', () => {
+  assert.deepEqual(normalizeSourceUrlInput(''), { ok: true, url: undefined });
+  assert.deepEqual(normalizeSourceUrlInput('   '), { ok: true, url: undefined });
+  assert.deepEqual(normalizeSourceUrlInput('  https://example.com/a?x=1 '), {
+    ok: true,
+    url: 'https://example.com/a?x=1',
+  });
+  assert.deepEqual(normalizeSourceUrlInput('http://news.ycombinator.com/item?id=1'), {
+    ok: true,
+    url: 'http://news.ycombinator.com/item?id=1',
+  });
+  assert.deepEqual(normalizeSourceUrlInput('example.com/post/123'), {
+    ok: true,
+    url: 'https://example.com/post/123',
+  });
+  assert.deepEqual(normalizeSourceUrlInput('javascript:alert(1)'), { ok: false });
+  assert.deepEqual(normalizeSourceUrlInput('ftp://example.com/file'), { ok: false });
+  assert.deepEqual(normalizeSourceUrlInput('not a valid url'), { ok: false });
+  assert.deepEqual(normalizeSourceUrlInput('justword'), { ok: false });
 });
