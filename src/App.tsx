@@ -1894,26 +1894,22 @@ ${chunkEn}`;
     });
 
     setIsExportingPdf(true);
-    let container: HTMLDivElement | null = null;
 
     try {
       const html2pdf = await loadHtml2Pdf();
-      container = document.createElement('div');
+      const container = document.createElement('div');
       container.id = 'hydrogen-pdf-export-root';
       container.style.cssText =
-        'position:fixed;left:0;top:0;width:720px;z-index:-1;pointer-events:none;background:#ffffff;color:#18181b;padding:28px 32px;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
+        'width:720px;background:#ffffff;color:#18181b;padding:28px 32px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;';
       container.innerHTML = bodyHtml;
-      document.body.appendChild(container);
-
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
       const worker = html2pdf()
         .set({
           margin: [10, 10, 10, 10],
           filename: safeFilename,
-          image: { type: 'jpeg', quality: 0.95 },
+          image: { type: 'jpeg', quality: 0.94 },
           html2canvas: {
-            scale: 2,
+            scale: currentArticle.sentences.length > 50 ? 1.2 : 1.5,
             useCORS: true,
             backgroundColor: '#ffffff',
             windowWidth: 720,
@@ -1923,14 +1919,19 @@ ${chunkEn}`;
               clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
               const clonedAppRoot = clonedDoc.getElementById('root');
               if (clonedAppRoot) clonedAppRoot.style.display = 'none';
+              clonedDoc.documentElement.style.background = '#ffffff';
               clonedDoc.body.style.background = '#ffffff';
               clonedDoc.body.style.margin = '0';
               clonedDoc.body.style.padding = '0';
-              const clonedPdf = clonedDoc.getElementById('hydrogen-pdf-export-root');
-              if (clonedPdf) {
-                clonedPdf.style.position = 'static';
-                clonedPdf.style.zIndex = '1';
-                clonedPdf.style.margin = '0 auto';
+              const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
+              if (overlay) {
+                overlay.style.cssText =
+                  'position:static;opacity:1;width:720px;height:auto;overflow:visible;background:#ffffff;';
+              }
+              const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
+              if (box) {
+                box.style.cssText =
+                  'position:static;width:720px;height:auto;overflow:visible;margin:0;background:#ffffff;';
               }
             },
           },
@@ -1949,7 +1950,6 @@ ${chunkEn}`;
         try {
           await navigator.share({
             files: [pdfFile],
-            title: currentArticle.title || safeFilename,
           });
           shared = true;
         } catch (shareErr: any) {
@@ -1997,7 +1997,6 @@ ${chunkEn}`;
 </html>`);
       printWin.document.close();
     } finally {
-      container?.remove();
       setIsExportingPdf(false);
     }
   };
