@@ -83,7 +83,7 @@ import {
 
 type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
-type TabType = 'player' | 'library' | 'vocab' | 'notes';
+type TabType = 'player' | 'library' | 'vocab' | 'practice' | 'notes';
 type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
 type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事' | '簡易英文';
 
@@ -453,7 +453,10 @@ export default function App() {
   } | null>(null);
   const [vocabPracticeMode, setVocabPracticeMode] = useState<VocabPracticeMode>('user');
   const [vocabQuizCount, setVocabQuizCount] = useState<number>(10);
+  const [isPracticeSessionActive, setIsPracticeSessionActive] = useState<boolean>(false);
 
+  const activeTabRef = useRef<TabType>(activeTab);
+  activeTabRef.current = activeTab;
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
@@ -955,7 +958,12 @@ export default function App() {
     });
   };
 
-  const speakText = (text: string, lang: 'en-US' | 'zh-TW', sessionId: number): Promise<void> => {
+  const speakText = (
+    text: string,
+    lang: 'en-US' | 'zh-TW',
+    sessionId: number,
+    rateOverride?: number
+  ): Promise<void> => {
     return new Promise((resolve) => {
       if (!text.trim() || playSessionRef.current !== sessionId) {
         resolve();
@@ -965,7 +973,7 @@ export default function App() {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = lang;
-      utterance.rate = speechRate;
+      utterance.rate = rateOverride ?? speechRate;
 
       const voices = window.speechSynthesis.getVoices();
       const preferred = voices.find((v) =>
@@ -1065,6 +1073,7 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (activeTabRef.current === 'practice') return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -1442,6 +1451,48 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         [wordKey]: nextSrs,
       }));
     }
+  };
+
+  const savePracticeWordToUserVocab = (candidate: QuizCandidate, nextSrs?: SrsRecord) => {
+    const cleanWord = candidate.word.trim().toLowerCase();
+    if (!cleanWord) return;
+    if (vocabList.some((v) => v.word.trim().toLowerCase() === cleanWord)) {
+      showToast('此單字已在自建生字庫中');
+      return;
+    }
+    const newItem: VocabItem = {
+      id: `v-${Date.now()}`,
+      word: cleanWord,
+      phonetic: candidate.phonetic || '/.../',
+      meaning: candidate.meaning,
+      sentenceEn: candidate.sentenceEn,
+      sentenceZh: candidate.sentenceZh,
+      seenCount: 1,
+      isTested: nextSrs?.isTested ?? candidate.isTested,
+      intervalDays: nextSrs?.intervalDays ?? candidate.intervalDays,
+      nextReviewAt: nextSrs?.nextReviewAt ?? candidate.nextReviewAt,
+    };
+    const nextVocab = [newItem, ...vocabList];
+    setVocabList(nextVocab);
+    if (authSession && loadedScopeRef.current === currentScope) {
+      try {
+        localStorage.setItem(scopedStorageKey(currentScope, 'vocab'), JSON.stringify(nextVocab));
+        const delKey = scopedStorageKey(currentScope, 'deleted_vocab');
+        const delRaw = localStorage.getItem(delKey);
+        const delSet = new Set<string>(delRaw ? JSON.parse(delRaw) : []);
+        if (delSet.delete(cleanWord)) {
+          localStorage.setItem(delKey, JSON.stringify(Array.from(delSet)));
+        }
+      } catch {}
+    }
+    pushStateToServer({
+      articles,
+      vocabList: nextVocab,
+      capturedIds,
+      userNotes,
+      geminiKey,
+    });
+    showToast(`✅ 已收入自建生字庫：${cleanWord}`);
   };
 
   const addSelectedToVocab = () => {
@@ -3059,6 +3110,7 @@ ${chunkEn}`;
               { id: 'library', label: `文章書庫 (${articles.length})`, icon: BookOpen },
               { id: 'player', label: '精讀播放器', icon: Home },
               { id: 'vocab', label: `生字庫 (${vocabList.length})`, icon: Tag },
+              { id: 'practice', label: '單字練習', icon: Sparkles },
             ].map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -3168,7 +3220,14 @@ ${chunkEn}`;
       </aside>
 
       {/* 中央主工作區 */}
-      <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+      <main
+        className={`flex-1 flex flex-col h-full min-w-0 overflow-hidden md:pb-0 ${
+          activeTab === 'practice' && isPracticeSessionActive
+            ? 'pb-0'
+            : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'
+        }`}
+      >
+        {!(activeTab === 'practice' && isPracticeSessionActive) && (
         <header className="px-5 py-3 border-b border-zinc-900 flex flex-col gap-2.5 shrink-0 bg-zinc-950 z-10">
           <div className="flex items-center justify-between gap-2">
             <div className="md:hidden flex items-center gap-2">
@@ -3310,6 +3369,7 @@ ${chunkEn}`;
             </div>
           )}
         </header>
+        )}
 
         {/* 視圖 1：精讀播放器 */}
         {activeTab === 'player' && (
@@ -3716,26 +3776,25 @@ ${chunkEn}`;
           </div>
         )}
 
-        {/* 視圖 3：生字庫分頁 */}
+        {/* 視圖 3：生字庫分頁（純淨自建生字管理） */}
         {activeTab === 'vocab' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-2xl w-full mx-auto space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-lg font-bold text-white">生字庫與單字練習</h2>
-              <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
-                自建 {vocabList.length} 字 · 內建已排程 {Object.keys(builtinSrs).length} 字
-              </span>
+              <div>
+                <h2 className="text-lg font-bold text-white">生字庫</h2>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  自建 {vocabList.length} 字 · 內建詞庫已排程 {Object.keys(builtinSrs).length} 字
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('practice')}
+                className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                前往單字練習 →
+              </button>
             </div>
-
-            <VocabClozeQuiz
-              mode={vocabPracticeMode}
-              onModeChange={setVocabPracticeMode}
-              questionCount={vocabQuizCount}
-              onQuestionCountChange={setVocabQuizCount}
-              userVocab={vocabList}
-              builtinSrs={builtinSrs}
-              onRecordAnswer={handleRecordQuizAnswer}
-              onSpeakWord={(w) => speakText(w, 'en-US', playSessionRef.current)}
-            />
 
             <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-3.5 py-2 text-xs text-zinc-400">
               自建生字收藏清單（{vocabList.length} 字）· 新文章出現舊單字時會自動微亮標記
@@ -3800,41 +3859,70 @@ ${chunkEn}`;
           </div>
         )}
 
-        {/* 視圖 4：手機版筆記分頁 */}
+        {/* 視圖 4：獨立單字練習分頁（專注寬敞模式） */}
+        {activeTab === 'practice' && (
+          <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
+            <VocabClozeQuiz
+              mode={vocabPracticeMode}
+              onModeChange={setVocabPracticeMode}
+              questionCount={vocabQuizCount}
+              onQuestionCountChange={setVocabQuizCount}
+              userVocab={vocabList}
+              builtinSrs={builtinSrs}
+              onRecordAnswer={handleRecordQuizAnswer}
+              onSaveToUserVocab={savePracticeWordToUserVocab}
+              onSpeakText={(text, rateOverride) =>
+                speakText(text, 'en-US', playSessionRef.current, rateOverride)
+              }
+              onStopSpeaking={() => {
+                ++playSessionRef.current;
+                try { window.speechSynthesis.cancel(); } catch {}
+              }}
+              onSessionActiveChange={setIsPracticeSessionActive}
+            />
+          </div>
+        )}
+
+        {/* 視圖 5：手機版筆記分頁 */}
         {activeTab === 'notes' && (
           <div className="flex-1 overflow-y-auto p-5 max-w-2xl w-full mx-auto">{renderNotesPanel()}</div>
         )}
       </main>
 
-      {/* 電腦版右側費曼筆記欄 */}
-      <aside className="hidden lg:block lg:w-96 h-full border-l border-zinc-800/80 bg-zinc-900/30 p-5 overflow-y-auto shrink-0">
-        {renderNotesPanel()}
-      </aside>
+      {/* 電腦版右側費曼筆記欄（單字練習分頁時自動隱藏以提供更大專注空間） */}
+      {activeTab !== 'practice' && (
+        <aside className="hidden lg:block lg:w-96 h-full border-l border-zinc-800/80 bg-zinc-900/30 p-5 overflow-y-auto shrink-0">
+          {renderNotesPanel()}
+        </aside>
+      )}
 
-      {/* 手機版底部四分頁導覽列 */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
-        {[
-          { id: 'library', label: '書庫', icon: BookOpen },
-          { id: 'player', label: '閱讀', icon: Home },
-          { id: 'vocab', label: '生字', icon: Tag },
-          { id: 'notes', label: '筆記', icon: FileText },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
-              className={`flex flex-col items-center gap-1 py-1 px-3 ${
-                active ? 'text-amber-300' : 'text-zinc-500'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px] font-medium">{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* 手機版底部五分頁導覽列（單字練習作答中隱藏，釋放空間給鍵盤與等高面板） */}
+      {!(activeTab === 'practice' && isPracticeSessionActive) && (
+        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
+          {[
+            { id: 'library', label: '書庫', icon: BookOpen },
+            { id: 'player', label: '閱讀', icon: Home },
+            { id: 'vocab', label: '生字', icon: Tag },
+            { id: 'practice', label: '練習', icon: Sparkles },
+            { id: 'notes', label: '筆記', icon: FileText },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as TabType)}
+                className={`flex flex-col items-center gap-1 py-1 px-2.5 ${
+                  active ? 'text-amber-300' : 'text-zinc-500'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] font-medium">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {pocketMode && (
         <div
