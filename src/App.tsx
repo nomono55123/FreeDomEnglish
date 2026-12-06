@@ -28,6 +28,14 @@ import {
   cleanPendingVocabMeaning,
 } from './lib/accountStorage';
 import {
+  formatRelativeReviewTime,
+  mergeBuiltinSrsMaps,
+  type QuizCandidate,
+  type SrsRecord,
+  type VocabPracticeMode,
+} from './lib/vocabSrs';
+import { VocabClozeQuiz } from './components/VocabClozeQuiz';
+import {
   buildPdfFilename,
   buildPdfBodyHtml,
   buildNotionMarkdown,
@@ -36,7 +44,6 @@ import {
 import {
   Play,
   Pause,
-  Square,
   SkipBack,
   Lightbulb,
   Star,
@@ -310,6 +317,7 @@ const loadScopedAccountData = (session: AuthSession | null) => {
       queueIds: [] as string[],
       fetchedHistory: [] as FetchedHistoryEntry[],
       quizAnswers: {} as Record<string, Record<number, number>>,
+      builtinSrs: {} as Record<string, SrsRecord>,
     };
   }
   const scope = accountScope(session);
@@ -354,6 +362,10 @@ const loadScopedAccountData = (session: AuthSession | null) => {
       localStorage.getItem(scopedStorageKey(scope, 'quiz_answers')),
       {}
     ),
+    builtinSrs: safeJsonParse<Record<string, SrsRecord>>(
+      localStorage.getItem(scopedStorageKey(scope, 'builtin_srs')),
+      {}
+    ),
   };
 };
 
@@ -375,6 +387,7 @@ export default function App() {
   const [queueIds, setQueueIds] = useState<string[]>(initialData.queueIds);
   const [fetchedHistory, setFetchedHistory] = useState<FetchedHistoryEntry[]>(initialData.fetchedHistory);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, Record<number, number>>>(initialData.quizAnswers);
+  const [builtinSrs, setBuiltinSrs] = useState<Record<string, SrsRecord>>(initialData.builtinSrs);
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
 
   const [authUsernameInput, setAuthUsernameInput] = useState('');
@@ -382,7 +395,7 @@ export default function App() {
   const [authErrorMsg, setAuthErrorMsg] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<TabType>('player');
+  const [activeTab, setActiveTab] = useState<TabType>('library');
   const [currentArticleId, setCurrentArticleId] = useState<string>(initialData.articles[0]?.id || 'art-1');
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -391,6 +404,9 @@ export default function App() {
   const [audioMode, setAudioMode] = useState<AudioMode>('en_only');
   const [speechRate, setSpeechRate] = useState<number>(0.8);
   const [pauseGap, setPauseGap] = useState<number>(1.2);
+  const [autoResumeAfterLookup, setAutoResumeAfterLookup] = useState<boolean>(
+    () => localStorage.getItem('hydrogen_auto_resume_lookup') !== '0'
+  );
 
   // 書庫雙軸篩選與排序
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'starred' | 'queue'>('all');
@@ -435,12 +451,13 @@ export default function App() {
     spoken: string;
     missedWords: string[];
   } | null>(null);
-  const [audioQuizIndex, setAudioQuizIndex] = useState<number | null>(null);
-  const [audioQuizStatus, setAudioQuizStatus] = useState<'idle' | 'playing' | 'paused'>('idle');
+  const [vocabPracticeMode, setVocabPracticeMode] = useState<VocabPracticeMode>('user');
+  const [vocabQuizCount, setVocabQuizCount] = useState<number>(10);
 
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
-  const audioQuizPosRef = useRef<number>(0);
+  const wasPlayingBeforeLookupRef = useRef<boolean>(false);
+  const isLookupOpenRef = useRef<boolean>(false);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
   const prevBtnTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
@@ -476,6 +493,7 @@ export default function App() {
     setQueueIds(data.queueIds);
     setFetchedHistory(data.fetchedHistory);
     setQuizAnswers(data.quizAnswers);
+    setBuiltinSrs(data.builtinSrs);
     setCurrentArticleId(data.articles[0]?.id || 'art-1');
     setCurrentIndex(0);
 
@@ -488,6 +506,7 @@ export default function App() {
         localStorage.setItem(scopedStorageKey(scope, 'queue'), JSON.stringify(data.queueIds));
         localStorage.setItem(scopedStorageKey(scope, 'fetched_history'), JSON.stringify(data.fetchedHistory));
         localStorage.setItem(scopedStorageKey(scope, 'quiz_answers'), JSON.stringify(data.quizAnswers));
+        localStorage.setItem(scopedStorageKey(scope, 'builtin_srs'), JSON.stringify(data.builtinSrs));
       } catch {
         // 忽略儲存空間錯誤
       }
@@ -512,6 +531,7 @@ export default function App() {
         userNotes: { ...DEFAULT_USER_NOTES },
         fetchedHistory: [],
         quizAnswers: {},
+        builtinSrs: {},
         geminiKey: '',
         lastDeletedAt: 0,
       };
@@ -578,6 +598,10 @@ export default function App() {
             result.data?.quizAnswers && typeof result.data.quizAnswers === 'object'
               ? result.data.quizAnswers
               : {},
+          builtinSrs:
+            result.data?.builtinSrs && typeof result.data.builtinSrs === 'object'
+              ? result.data.builtinSrs
+              : {},
         },
         true
       );
@@ -613,9 +637,6 @@ export default function App() {
     ++playSessionRef.current;
     try { window.speechSynthesis.cancel(); } catch {}
     setIsPlaying(false);
-    audioQuizPosRef.current = 0;
-    setAudioQuizIndex(null);
-    setAudioQuizStatus('idle');
 
     isHydratedRef.current = false;
     lastPushedKeyRef.current = null;
@@ -654,7 +675,14 @@ export default function App() {
     if (!authSession || loadedScopeRef.current !== currentScope) return;
     try { localStorage.setItem(scopedStorageKey(currentScope, 'quiz_answers'), JSON.stringify(quizAnswers)); } catch {}
   }, [quizAnswers, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try { localStorage.setItem(scopedStorageKey(currentScope, 'builtin_srs'), JSON.stringify(builtinSrs)); } catch {}
+  }, [builtinSrs, authSession, currentScope]);
   useEffect(() => localStorage.setItem('hydrogen_gemini_key', geminiKey), [geminiKey]);
+  useEffect(() => {
+    try { localStorage.setItem('hydrogen_auto_resume_lookup', autoResumeAfterLookup ? '1' : '0'); } catch {}
+  }, [autoResumeAfterLookup]);
 
   const pushStateToServer = (payload: {
     articles: Article[];
@@ -663,6 +691,7 @@ export default function App() {
     userNotes: Record<string, string>;
     fetchedHistory?: FetchedHistoryEntry[];
     quizAnswers?: Record<string, Record<number, number>>;
+    builtinSrs?: Record<string, SrsRecord>;
     geminiKey: string;
   }) => {
     if (!authSession || authSession.isGuest) return;
@@ -672,6 +701,7 @@ export default function App() {
       ...payload,
       fetchedHistory: payload.fetchedHistory ?? fetchedHistory,
       quizAnswers: payload.quizAnswers ?? quizAnswers,
+      builtinSrs: payload.builtinSrs ?? builtinSrs,
       lastDeletedAt: savedDeleteTs,
     };
     const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
@@ -766,16 +796,23 @@ export default function App() {
               const delRaw = localStorage.getItem(scopedStorageKey(scope, 'deleted_vocab'));
               if (delRaw) deletedSet = new Set<string>(JSON.parse(delRaw));
             } catch {}
-            const seen = new Set<string>();
-            const merged: VocabItem[] = [];
-            for (const item of [...prev, ...serverData.vocabList]) {
+            const byKey = new Map<string, VocabItem>();
+            for (const item of [...serverData.vocabList, ...prev]) {
               const key = item.word.trim().toLowerCase();
-              if (key && !seen.has(key) && !deletedSet.has(key)) {
-                seen.add(key);
-                merged.push({ ...item, word: key });
+              if (!key || deletedSet.has(key)) continue;
+              const existing = byKey.get(key);
+              if (!existing) {
+                byKey.set(key, { ...item, word: key });
+              } else {
+                const useNew =
+                  (item.nextReviewAt || 0) > (existing.nextReviewAt || 0) ||
+                  (!existing.isTested && Boolean(item.isTested));
+                if (useNew) {
+                  byKey.set(key, { ...item, word: key });
+                }
               }
             }
-            return merged;
+            return Array.from(byKey.values());
           });
         }
         if (Array.isArray(serverData.capturedIds)) {
@@ -796,6 +833,9 @@ export default function App() {
         if (serverData.quizAnswers && typeof serverData.quizAnswers === 'object') {
           setQuizAnswers((prev) => ({ ...serverData.quizAnswers, ...prev }));
         }
+        if (serverData.builtinSrs && typeof serverData.builtinSrs === 'object') {
+          setBuiltinSrs((prev) => mergeBuiltinSrsMaps(prev, serverData.builtinSrs));
+        }
         if (serverData.geminiKey && !geminiKey) {
           setGeminiKey(serverData.geminiKey);
         }
@@ -807,6 +847,7 @@ export default function App() {
           userNotes,
           fetchedHistory,
           quizAnswers,
+          builtinSrs,
           geminiKey,
         });
       }
@@ -862,11 +903,12 @@ export default function App() {
         userNotes,
         fetchedHistory,
         quizAnswers,
+        builtinSrs,
         geminiKey,
       });
     }, 5000);
     return () => clearTimeout(timer);
-  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, geminiKey, authSession?.username, currentScope]);
+  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, geminiKey, authSession?.username, currentScope]);
 
   useEffect(() => {
     activeSentenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1207,6 +1249,16 @@ export default function App() {
     const clean = buildPhrase(tokenizeSentence(sentenceEn), start, end);
     if (!clean) return;
 
+    if (!isLookupOpenRef.current) {
+      wasPlayingBeforeLookupRef.current = isPlaying;
+      isLookupOpenRef.current = true;
+    }
+    if (isPlaying) {
+      ++playSessionRef.current;
+      try { window.speechSynthesis.cancel(); } catch {}
+      setIsPlaying(false);
+    }
+
     const cacheKey = 'hydrogen_context_word_cache_v2';
     const contextCache: Record<string, { phonetic: string; meaning: string }> = JSON.parse(
       localStorage.getItem(cacheKey) || '{}'
@@ -1352,12 +1404,52 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     }
   };
 
+  const closeWordLookup = () => {
+    const shouldResume = wasPlayingBeforeLookupRef.current && autoResumeAfterLookup;
+    wasPlayingBeforeLookupRef.current = false;
+    isLookupOpenRef.current = false;
+    ++playSessionRef.current;
+    try { window.speechSynthesis.cancel(); } catch {}
+    setSelectedWord(null);
+    if (shouldResume) {
+      setIsPlaying(true);
+    }
+  };
+
+  const handleRecordQuizAnswer = (
+    candidate: QuizCandidate,
+    _isCorrect: boolean,
+    nextSrs: SrsRecord
+  ) => {
+    const wordKey = candidate.key.trim().toLowerCase();
+    if (candidate.source === 'user' || vocabList.some((v) => v.word.trim().toLowerCase() === wordKey)) {
+      setVocabList((prev) =>
+        prev.map((v) =>
+          v.word.trim().toLowerCase() === wordKey
+            ? {
+                ...v,
+                isTested: nextSrs.isTested,
+                intervalDays: nextSrs.intervalDays,
+                nextReviewAt: nextSrs.nextReviewAt,
+              }
+            : v
+        )
+      );
+    }
+    if (candidate.source === 'builtin' || candidate.tags.includes('ngsl') || candidate.tags.includes('toeic')) {
+      setBuiltinSrs((prev) => ({
+        ...prev,
+        [wordKey]: nextSrs,
+      }));
+    }
+  };
+
   const addSelectedToVocab = () => {
     if (!selectedWord) return;
     const cleanWord = normalizeVocabWord(selectedWord.word) || selectedWord.word.trim().toLowerCase();
     if (vocabList.some((v) => v.word.toLowerCase() === cleanWord)) {
       showToast('此單字已在生字庫中');
-      setSelectedWord(null);
+      closeWordLookup();
       return;
     }
     const newItem: VocabItem = {
@@ -1390,7 +1482,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       geminiKey,
     });
     showToast(`✅ 已加入並同步生字：${cleanWord}`);
-    setSelectedWord(null);
+    closeWordLookup();
   };
 
   const removeFromVocab = (id: string, word: string) => {
@@ -2023,76 +2115,6 @@ ${chunkEn}`;
     }
   };
 
-  const quizWaitMs = (ms: number, sessionId: number): Promise<boolean> =>
-    new Promise((resolve) => {
-      setTimeout(() => {
-        resolve(playSessionRef.current === sessionId);
-      }, ms);
-    });
-
-  const pauseAudioQuiz = () => {
-    ++playSessionRef.current;
-    try { window.speechSynthesis.cancel(); } catch {}
-    setAudioQuizStatus('paused');
-    showToast(`⏸ 已暫停隨堂考（第 ${audioQuizPosRef.current + 1} / ${vocabList.length} 題）`);
-  };
-
-  const stopAudioQuiz = () => {
-    ++playSessionRef.current;
-    try { window.speechSynthesis.cancel(); } catch {}
-    audioQuizPosRef.current = 0;
-    setAudioQuizIndex(null);
-    setAudioQuizStatus('idle');
-  };
-
-  useEffect(() => {
-    if (isPlaying && audioQuizStatus === 'playing') {
-      ++playSessionRef.current;
-      setAudioQuizStatus('paused');
-    }
-  }, [isPlaying, audioQuizStatus]);
-
-  useEffect(() => {
-    if (activeTab !== 'vocab' && audioQuizStatus !== 'idle') {
-      ++playSessionRef.current;
-      try { window.speechSynthesis.cancel(); } catch {}
-      audioQuizPosRef.current = 0;
-      setAudioQuizIndex(null);
-      setAudioQuizStatus('idle');
-    }
-  }, [activeTab, audioQuizStatus]);
-
-  const runAudioQuiz = async (resume = false) => {
-    if (vocabList.length === 0) return;
-    setIsPlaying(false);
-    try { window.speechSynthesis.cancel(); } catch {}
-    const sessionId = ++playSessionRef.current;
-    const startIdx = resume
-      ? Math.max(0, Math.min(audioQuizPosRef.current, vocabList.length - 1))
-      : 0;
-    setAudioQuizStatus('playing');
-
-    for (let i = startIdx; i < vocabList.length; i++) {
-      if (playSessionRef.current !== sessionId) return;
-      audioQuizPosRef.current = i;
-      setAudioQuizIndex(i);
-      const item = vocabList[i];
-      await speakText(item.word, 'en-US', sessionId);
-      if (!(await quizWaitMs(600, sessionId))) return;
-      await speakText(item.sentenceEn, 'en-US', sessionId);
-      if (!(await quizWaitMs(1800, sessionId))) return;
-      await speakText(item.meaning, 'zh-TW', sessionId);
-      if (!(await quizWaitMs(1000, sessionId))) return;
-    }
-
-    if (playSessionRef.current === sessionId) {
-      audioQuizPosRef.current = 0;
-      setAudioQuizIndex(null);
-      setAudioQuizStatus('idle');
-      showToast('🎉 生字聽覺隨堂考完成！');
-    }
-  };
-
   const generateComprehensionQuiz = async (article: Article) => {
     const cleanKey = geminiKey.trim();
     if (!cleanKey) {
@@ -2710,7 +2732,7 @@ ${chunkEn}`;
       {/* 單字快查彈窗 */}
       {selectedWord && (
         <div
-          onClick={() => setSelectedWord(null)}
+          onClick={closeWordLookup}
           className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4"
         >
           <div
@@ -2730,7 +2752,7 @@ ${chunkEn}`;
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">{selectedWord.phonetic}</p>
               </div>
-              <button onClick={() => setSelectedWord(null)} className="text-zinc-500 p-1">
+              <button onClick={closeWordLookup} className="text-zinc-500 p-1">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2907,7 +2929,7 @@ ${chunkEn}`;
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4"
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4 max-h-[90dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-white">AI 引擎與播放微調</h3>
@@ -2955,6 +2977,45 @@ ${chunkEn}`;
               />
             </div>
 
+            <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-zinc-200">查字關閉後自動續播</div>
+                <div className="text-[11px] text-zinc-500 leading-snug">
+                  查生字時會立刻暫停朗讀；關閉查字視窗時自動接續播放（關閉則維持暫停）。
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoResumeAfterLookup((v) => !v)}
+                className={`shrink-0 px-3 py-1 rounded-full text-xs font-medium border transition cursor-pointer ${
+                  autoResumeAfterLookup
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                    : 'bg-zinc-950 border-zinc-700 text-zinc-400'
+                }`}
+              >
+                {autoResumeAfterLookup ? '開啟' : '維持暫停'}
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-zinc-800 space-y-1 text-[11px] text-zinc-500 leading-relaxed">
+              <div className="text-zinc-300 font-medium">內建單字庫資料來源與授權標註</div>
+              <p>
+                • TOEIC 雙語詞庫：
+                <a
+                  href="https://huggingface.co/datasets/kknono668/toeic-vocab-tw"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-amber-300/80 underline"
+                >
+                  kknono668/toeic-vocab-tw
+                </a>
+                （CC BY-SA 4.0）
+              </p>
+              <p>
+                • NGSL 2818 日常高頻：RealKai42/qwerty-learner · 補充例句：KyleBing/english-vocabulary
+              </p>
+            </div>
+
             <button
               onClick={() => {
                 setShowSettingsModal(false);
@@ -2995,8 +3056,8 @@ ${chunkEn}`;
 
           <nav className="space-y-1.5">
             {[
-              { id: 'player', label: '精讀播放器', icon: Home },
               { id: 'library', label: `文章書庫 (${articles.length})`, icon: BookOpen },
+              { id: 'player', label: '精讀播放器', icon: Home },
               { id: 'vocab', label: `生字庫 (${vocabList.length})`, icon: Tag },
             ].map((item) => {
               const Icon = item.icon;
@@ -3350,6 +3411,29 @@ ${chunkEn}`;
         {/* 視圖 2：獨立文章書庫分頁（支援難度與興趣主題雙軸篩選） */}
         {activeTab === 'library' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-3xl w-full mx-auto space-y-4">
+            {/* 輕量「繼續閱讀」快捷條：一鍵回到目前載入文章 */}
+            {currentArticle && (
+              <div className="bg-zinc-900/90 border border-amber-400/30 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-amber-300/90 font-medium">
+                    繼續閱讀 · 第 {Math.min(currentIndex + 1, Math.max(1, currentArticle.sentences.length))} /{' '}
+                    {currentArticle.sentences.length} 句
+                  </div>
+                  <div className="text-xs sm:text-sm font-semibold text-white truncate">
+                    {currentArticle.title}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('player')}
+                  className="shrink-0 px-3.5 py-1.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  繼續閱讀
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
               <div className="flex flex-wrap items-center gap-3 sm:gap-5 w-full">
                 <button
@@ -3636,64 +3720,36 @@ ${chunkEn}`;
         {activeTab === 'vocab' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-2xl w-full mx-auto space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-lg font-bold text-white">生字庫</h2>
-              <div className="flex items-center gap-2">
-                {audioQuizStatus === 'idle' ? (
-                  <button
-                    onClick={() => runAudioQuiz(false)}
-                    disabled={vocabList.length === 0}
-                    className="text-xs bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 px-3.5 py-1.5 rounded-full flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Headphones className="w-3.5 h-3.5" />
-                    聽覺隨堂考 (免看螢幕)
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      onClick={() =>
-                        audioQuizStatus === 'playing' ? pauseAudioQuiz() : runAudioQuiz(true)
-                      }
-                      className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3.5 py-1.5 rounded-full flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {audioQuizStatus === 'playing' ? (
-                        <>
-                          <Pause className="w-3.5 h-3.5 fill-current" />
-                          暫停 ({(audioQuizIndex ?? 0) + 1}/{vocabList.length})
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          繼續 ({(audioQuizIndex ?? 0) + 1}/{vocabList.length})
-                        </>
-                      )}
-                    </button>
-                    <button
-                      onClick={stopAudioQuiz}
-                      className="text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
-                    >
-                      <Square className="w-3 h-3 fill-current" />
-                      結束
-                    </button>
-                  </>
-                )}
-              </div>
+              <h2 className="text-lg font-bold text-white">生字庫與單字練習</h2>
+              <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
+                自建 {vocabList.length} 字 · 內建已排程 {Object.keys(builtinSrs).length} 字
+              </span>
             </div>
 
+            <VocabClozeQuiz
+              mode={vocabPracticeMode}
+              onModeChange={setVocabPracticeMode}
+              questionCount={vocabQuizCount}
+              onQuestionCountChange={setVocabQuizCount}
+              userVocab={vocabList}
+              builtinSrs={builtinSrs}
+              onRecordAnswer={handleRecordQuizAnswer}
+              onSpeakWord={(w) => speakText(w, 'en-US', playSessionRef.current)}
+            />
+
             <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-3.5 py-2 text-xs text-zinc-400">
-              已自然復現掌握 {vocabList.length} 個單字 · 無每日欠債壓力（新文章出現舊單字時會自動微亮標記）
+              自建生字收藏清單（{vocabList.length} 字）· 新文章出現舊單字時會自動微亮標記
             </div>
 
             <div className="space-y-3">
-              {vocabList.map((v, idx) => (
+              {vocabList.map((v) => (
                 <div
                   key={v.id}
-                  className={`bg-zinc-900 border rounded-2xl p-4 space-y-2.5 transition ${
-                    audioQuizIndex === idx ? 'border-amber-300' : 'border-zinc-800'
-                  }`}
+                  className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-2.5 transition"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-lg font-bold text-white break-words">{v.word}</span>
                         <button
                           onClick={() => speakText(v.word, 'en-US', playSessionRef.current)}
@@ -3701,6 +3757,17 @@ ${chunkEn}`;
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full border ${
+                            v.isTested && v.nextReviewAt
+                              ? 'bg-sky-500/10 border-sky-400/30 text-sky-300'
+                              : 'bg-zinc-800 border-zinc-700 text-zinc-400'
+                          }`}
+                        >
+                          {v.isTested && v.nextReviewAt
+                            ? `SRS 間隔 ${v.intervalDays || 1} 天 · ${formatRelativeReviewTime(v.nextReviewAt)}`
+                            : '尚未測驗'}
+                        </span>
                       </div>
                       <p className="text-xs text-zinc-500">{v.phonetic}</p>
                       <p className="text-sm text-amber-200 font-medium break-words">{v.meaning}</p>
@@ -3747,8 +3814,8 @@ ${chunkEn}`;
       {/* 手機版底部四分頁導覽列 */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
         {[
-          { id: 'player', label: '首頁', icon: Home },
           { id: 'library', label: '書庫', icon: BookOpen },
+          { id: 'player', label: '閱讀', icon: Home },
           { id: 'vocab', label: '生字', icon: Tag },
           { id: 'notes', label: '筆記', icon: FileText },
         ].map((tab) => {
