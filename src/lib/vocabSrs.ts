@@ -70,6 +70,7 @@ export function computeNextSrs(
       isTested: true,
       intervalDays: 1,
       nextReviewAt: nowMs + DAY_MS,
+      srsUpdatedAt: nowMs,
     };
   }
 
@@ -78,6 +79,7 @@ export function computeNextSrs(
       isTested: true,
       intervalDays: NEW_CORRECT_DAYS,
       nextReviewAt: nowMs + NEW_CORRECT_DAYS * DAY_MS,
+      srsUpdatedAt: nowMs,
     };
   }
 
@@ -86,6 +88,7 @@ export function computeNextSrs(
     isTested: true,
     intervalDays: nextDays,
     nextReviewAt: nowMs + nextDays * DAY_MS,
+    srsUpdatedAt: nowMs,
   };
 }
 
@@ -370,16 +373,33 @@ export function mergeVocabCandidates(
 
 type SrsComparable = Pick<VocabItem, 'isTested' | 'nextReviewAt' | 'srsUpdatedAt'>;
 
-export function preferIncomingSrs(_existing: SrsComparable, _incoming: SrsComparable): boolean {
-  throw new Error('not implemented');
+/** 同一個字兩筆排程取捨：以最後作答為準；沒有作答時間的舊資料沿用比 nextReviewAt 的規則。 */
+export function preferIncomingSrs(existing: SrsComparable, incoming: SrsComparable): boolean {
+  const a = existing.srsUpdatedAt;
+  const b = incoming.srsUpdatedAt;
+  if (a !== undefined && b !== undefined) return b > a;
+  if (a !== undefined || b !== undefined) return b !== undefined;
+  return (
+    (incoming.nextReviewAt || 0) > (existing.nextReviewAt || 0) ||
+    (!existing.isTested && Boolean(incoming.isTested))
+  );
 }
 
 export function mergeVocabOnPull<T extends VocabItem>(
-  _server: T[],
-  _local: T[],
-  _deleted: Set<string>
+  server: T[],
+  local: T[],
+  deleted: Set<string>
 ): T[] {
-  throw new Error('not implemented');
+  const byKey = new Map<string, T>();
+  for (const item of [...server, ...local]) {
+    const key = item.word.trim().toLowerCase();
+    if (!key || deleted.has(key)) continue;
+    const existing = byKey.get(key);
+    if (!existing || preferIncomingSrs(existing, item)) {
+      byKey.set(key, { ...item, word: key });
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 export function mergeBuiltinSrsMaps(
@@ -393,7 +413,7 @@ export function mergeBuiltinSrsMaps(
       merged[k] = loc;
       continue;
     }
-    if (loc.nextReviewAt > srv.nextReviewAt) {
+    if (preferIncomingSrs(srv, loc)) {
       merged[k] = loc;
     }
   }
