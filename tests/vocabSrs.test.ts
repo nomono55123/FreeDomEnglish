@@ -218,3 +218,29 @@ test('built static NGSL and TOEIC vocab JSON datasets match schema and contain v
     }
   }
 });
+
+import { extractTypingKeyAction } from '../src/lib/vocabSrs.ts';
+
+test('extractTypingKeyAction prioritizes physical KeyA-Z code so OS Chinese IME does not block English spelling', () => {
+  // Windows/macOS Bopomofo / Chinese IME sends key="Process" or "ㄇ" with code="KeyA"
+  assert.deepEqual(extractTypingKeyAction({ code: 'KeyA', key: 'Process' }), {
+    type: 'char',
+    char: 'a',
+  });
+  assert.deepEqual(extractTypingKeyAction({ code: 'KeyS', key: 'ㄋ' }), {
+    type: 'char',
+    char: 's',
+  });
+  assert.deepEqual(extractTypingKeyAction({ code: 'Backspace', key: 'Backspace' }), {
+    type: 'backspace',
+  });
+  // Fallback when code is empty
+  assert.deepEqual(extractTypingKeyAction({ code: '', key: 'Z' }), {
+    type: 'char',
+    char: 'z',
+  });
+  // Ignore modifier shortcuts (Ctrl+A, Cmd+C, etc.)
+  assert.equal(extractTypingKeyAction({ code: 'KeyA', key: 'a', ctrlKey: true }), null);
+  assert.equal(extractTypingKeyAction({ code: 'KeyC', key: 'c', metaKey: true }), null);
+  assert.equal(extractTypingKeyAction({ code: 'Enter', key: 'Enter' }), null);
+});

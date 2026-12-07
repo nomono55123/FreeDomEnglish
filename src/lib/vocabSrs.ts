@@ -389,3 +389,35 @@ export function formatRelativeReviewTime(nextReviewAt: number, nowMs = Date.now(
   if (diffDays === 1) return '明天複習';
   return `${diffDays} 天後複習`;
 }
+
+export type TypingKeyAction =
+  | { type: 'char'; char: string }
+  | { type: 'backspace' };
+
+/**
+ * 解析實體鍵盤按鍵動作，優先讀取物理鍵位 `code`（KeyA–KeyZ），
+ * 讓使用者即使在作業系統開啟中文輸入法（如注音／倉頡、`key === 'Process'`）也能直接輸入英文字母。
+ */
+export function extractTypingKeyAction(input: {
+  code?: string;
+  key?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}): TypingKeyAction | null {
+  if (input.ctrlKey || input.metaKey || input.altKey) return null;
+  const code = input.code || '';
+  const key = input.key || '';
+
+  if (code === 'Backspace' || key === 'Backspace') {
+    return { type: 'backspace' };
+  }
+  const codeMatch = /^Key([A-Z])$/.exec(code);
+  if (codeMatch) {
+    return { type: 'char', char: codeMatch[1].toLowerCase() };
+  }
+  if (/^[a-zA-Z]$/.test(key)) {
+    return { type: 'char', char: key.toLowerCase() };
+  }
+  return null;
+}

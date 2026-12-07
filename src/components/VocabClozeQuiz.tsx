@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
   BookmarkCheck,
   BookmarkPlus,
   CheckCircle2,
+  Delete,
   Gauge,
   Lightbulb,
   Play,
@@ -16,6 +16,7 @@ import {
 import type { VocabItem } from '../data/mockData';
 import {
   computeNextSrs,
+  extractTypingKeyAction,
   formatRelativeReviewTime,
   getQuizPoolStats,
   mergeVocabCandidates,
@@ -58,6 +59,10 @@ const MODE_OPTIONS: { id: VocabPracticeMode; label: string; desc: string }[] = [
   { id: 'mixed', label: '混合模式', desc: '自建生字 + 日常高頻 + 多益核心共用排程' },
 ];
 
+const QWERTY_ROW_1 = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
+const QWERTY_ROW_2 = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
+const QWERTY_ROW_3 = ['z', 'x', 'c', 'v', 'b', 'n', 'm'];
+
 export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
   mode,
   onModeChange,
@@ -84,12 +89,6 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
   const [lastAnsweredSrs, setLastAnsweredSrs] = useState<SrsRecord | null>(null);
   const [practiceSlow, setPracticeSlow] = useState<boolean>(false);
   const [sessionResults, setSessionResults] = useState<SessionResultItem[]>([]);
-  const [keyboardHeight, setKeyboardHeight] = useState<number>(300);
-
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const maxViewportHeightRef = useRef<number>(
-    typeof window !== 'undefined' ? window.innerHeight : 844
-  );
 
   useEffect(() => {
     onSessionActiveChange?.(sessionPhase === 'active');
@@ -100,30 +99,6 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
       onSessionActiveChange?.(false);
     };
   }, [onSessionActiveChange]);
-
-  // 透過 visualViewport 記錄手機軟鍵盤實際高度，讓答對面板與鍵盤等高無縫銜接
-  useEffect(() => {
-    if (sessionPhase !== 'active' || typeof window === 'undefined' || !window.visualViewport) {
-      return;
-    }
-    const vv = window.visualViewport;
-    maxViewportHeightRef.current = Math.max(maxViewportHeightRef.current, window.innerHeight, vv.height);
-
-    const handleResize = () => {
-      if (vv.height > maxViewportHeightRef.current) {
-        maxViewportHeightRef.current = vv.height;
-      }
-      const diff = Math.round(maxViewportHeightRef.current - vv.height);
-      if (diff >= 140 && diff <= 460) {
-        setKeyboardHeight(Math.max(250, Math.min(360, diff)));
-      }
-    };
-
-    vv.addEventListener('resize', handleResize);
-    return () => {
-      vv.removeEventListener('resize', handleResize);
-    };
-  }, [sessionPhase]);
 
   const needNgsl = mode === 'ngsl' || mode === 'mixed';
   const needToeic = mode === 'toeic' || mode === 'mixed';
@@ -214,18 +189,14 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     if (selected.length === 0) return;
 
     onStopSpeaking();
-    flushSync(() => {
-      setDeck(selected);
-      setQIdx(0);
-      setTypedInput('');
-      setUsedHint(false);
-      setLastAnsweredSrs(null);
-      setQuestionPhase('typing');
-      setSessionResults([]);
-      setSessionPhase('active');
-    });
-
-    inputRef.current?.focus();
+    setDeck(selected);
+    setQIdx(0);
+    setTypedInput('');
+    setUsedHint(false);
+    setLastAnsweredSrs(null);
+    setQuestionPhase('typing');
+    setSessionResults([]);
+    setSessionPhase('active');
   };
 
   const handleExitQuiz = () => {
@@ -237,57 +208,77 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     setLastAnsweredSrs(null);
   };
 
-  const handleTypingChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!currentQuestion || !cloze || questionPhase !== 'typing') return;
-    const expected = cloze.expectedWord;
-    const cleaned = e.target.value.replace(/[^a-zA-Z]/g, '').slice(0, expected.length);
-    setTypedInput(cleaned);
+  const submitTypedValue = useCallback(
+    (nextValue: string) => {
+      if (!currentQuestion || !cloze || questionPhase !== 'typing') return;
+      const expected = cloze.expectedWord;
+      const cleaned = nextValue.replace(/[^a-zA-Z]/g, '').slice(0, expected.length);
+      setTypedInput(cleaned);
 
-    if (cleaned.length === expected.length && cleaned.toLowerCase() === expected.toLowerCase()) {
-      const isCorrect = !usedHint;
-      const nextSrs = computeNextSrs(currentQuestion, isCorrect);
-      onRecordAnswer(currentQuestion, isCorrect, nextSrs);
-      setLastAnsweredSrs(nextSrs);
-      setSessionResults((prev) => [
-        ...prev,
-        {
-          word: expected,
-          meaning: currentQuestion.meaning,
-          usedHint,
-          nextIntervalDays: nextSrs.intervalDays,
-        },
-      ]);
-      setQuestionPhase('answered');
+      if (
+        cleaned.length === expected.length &&
+        cleaned.toLowerCase() === expected.toLowerCase()
+      ) {
+        const isCorrect = !usedHint;
+        const nextSrs = computeNextSrs(currentQuestion, isCorrect);
+        onRecordAnswer(currentQuestion, isCorrect, nextSrs);
+        setLastAnsweredSrs(nextSrs);
+        setSessionResults((prev) => [
+          ...prev,
+          {
+            word: expected,
+            meaning: currentQuestion.meaning,
+            usedHint,
+            nextIntervalDays: nextSrs.intervalDays,
+          },
+        ]);
+        setQuestionPhase('answered');
+        onSpeakText(currentQuestion.sentenceEn, activeSpeechRate);
+      }
+    },
+    [
+      currentQuestion,
+      cloze,
+      questionPhase,
+      usedHint,
+      onRecordAnswer,
+      onSpeakText,
+      activeSpeechRate,
+    ]
+  );
 
-      // 收起手機鍵盤，無縫交棒給底部等高操作面板，並自動朗讀完整英文例句一次
-      inputRef.current?.blur();
-      onSpeakText(currentQuestion.sentenceEn, activeSpeechRate);
-    }
-  };
+  const handleAppendChar = useCallback(
+    (ch: string) => {
+      if (!cloze || questionPhase !== 'typing') return;
+      if (typedInput.length >= cloze.expectedWord.length) return;
+      submitTypedValue(`${typedInput}${ch.toLowerCase()}`);
+    },
+    [cloze, questionPhase, typedInput, submitTypedValue]
+  );
 
-  const handleRevealHint = () => {
+  const handleBackspace = useCallback(() => {
+    if (questionPhase !== 'typing' || typedInput.length === 0) return;
+    setTypedInput((prev) => prev.slice(0, -1));
+  }, [questionPhase, typedInput.length]);
+
+  const handleRevealHint = useCallback(() => {
     if (!currentQuestion || questionPhase !== 'typing') return;
     setUsedHint(true);
-    inputRef.current?.focus();
-  };
+  }, [currentQuestion, questionPhase]);
 
-  const handleNextQuestion = () => {
+  const handleNextQuestion = useCallback(() => {
     onStopSpeaking();
     if (qIdx + 1 < deck.length) {
-      flushSync(() => {
-        setQIdx((prev) => prev + 1);
-        setTypedInput('');
-        setUsedHint(false);
-        setLastAnsweredSrs(null);
-        setQuestionPhase('typing');
-      });
-      // 在使用者點擊「下一題」的同步事件內聚焦輸入框，確保 iOS Safari 無縫彈出鍵盤
-      inputRef.current?.focus();
+      setQIdx((prev) => prev + 1);
+      setTypedInput('');
+      setUsedHint(false);
+      setLastAnsweredSrs(null);
+      setQuestionPhase('typing');
     } else {
       setQuestionPhase('typing');
       setSessionPhase('summary');
     }
-  };
+  }, [onStopSpeaking, qIdx, deck.length]);
 
   const handleToggleSlowAndReplay = () => {
     if (!currentQuestion) return;
@@ -296,21 +287,51 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     onSpeakText(currentQuestion.sentenceEn, nextSlow ? 0.75 : 1.0);
   };
 
-  // 電腦版答對檢視態支援快捷鍵：Enter / Space 進下一題、R 重聽整句
+  // 全域實體鍵盤監聽：以物理鍵位 e.code（KeyA–KeyZ）輸入，就算電腦開著中文注音也不必切輸入法
   useEffect(() => {
-    if (sessionPhase !== 'active' || questionPhase !== 'answered' || !currentQuestion) return;
+    if (sessionPhase !== 'active' || !currentQuestion) return;
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.code === 'Space') {
-        e.preventDefault();
-        handleNextQuestion();
-      } else if (e.key.toLowerCase() === 'r') {
-        e.preventDefault();
-        onSpeakText(currentQuestion.sentenceEn, activeSpeechRate);
+      if (questionPhase === 'answered') {
+        if (e.key === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          handleNextQuestion();
+        } else if (e.code === 'KeyR' || e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          onSpeakText(currentQuestion.sentenceEn, activeSpeechRate);
+        }
+        return;
+      }
+
+      const action = extractTypingKeyAction({
+        code: e.code,
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+      });
+      if (!action) return;
+
+      e.preventDefault();
+      if (action.type === 'backspace') {
+        handleBackspace();
+      } else {
+        handleAppendChar(action.char);
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [
+    sessionPhase,
+    questionPhase,
+    currentQuestion,
+    handleAppendChar,
+    handleBackspace,
+    handleNextQuestion,
+    onSpeakText,
+    activeSpeechRate,
+  ]);
 
   const correctCount = sessionResults.filter((r) => !r.usedHint).length;
 
@@ -430,8 +451,8 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
         <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-xs text-zinc-400 space-y-1.5 leading-relaxed">
           <div className="text-zinc-200 font-medium">練習方式說明</div>
-          <p>• 看完整中文句意與單字釋義拼出英文，免按 Enter 即時對字；想不出來可點 💡 查看答案（將記為明天複習）。</p>
-          <p>• 拼對後自動朗讀完整英文例句一次，下方會展開大按鈕面板可重聽、切換慢速，點「下一題」即可無縫接續鍵盤。</p>
+          <p>• 電腦端可直接打字（開著中文輸入法也會自動對齊英文鍵位），手機端內建純英文鍵盤無系統工具列遮擋。</p>
+          <p>• 拼對後原地亮綠補齊單字並朗讀完整英文例句，下方無縫切換為「慢速 / 重聽 / 下一題」與「＋收入自建生字庫」。</p>
         </div>
       </div>
     );
@@ -500,17 +521,26 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     );
   }
 
-  // ====== 視圖 C：全專注作答視圖（EPOP 風格兩段式：typing ↔ answered） ======
+  // ====== 視圖 C：全專注作答視圖（電腦實體鍵盤免切輸入法 ／ 手機自製純英鍵盤無縫切換 EPOP 操作區） ======
   if (!currentQuestion || !cloze) return null;
 
   const isAnswered = questionPhase === 'answered';
   const completedWordDisplay = cloze.matchedInSentence || cloze.expectedWord;
   const progressPct = ((qIdx + (isAnswered ? 1 : 0)) / deck.length) * 100;
+  const wordLen = cloze.expectedWord.length;
+
+  const slotSizeClass =
+    wordLen >= 12
+      ? 'flex-1 max-w-6 sm:max-w-7 h-8 sm:h-9 text-sm sm:text-base'
+      : wordLen >= 9
+      ? 'flex-1 max-w-7 sm:max-w-8 h-9 sm:h-10 text-base sm:text-lg'
+      : 'w-8 sm:w-9 h-10 sm:h-11 text-lg sm:text-xl';
+  const slotGapClass = wordLen >= 12 ? 'gap-0.5' : wordLen >= 9 ? 'gap-1' : 'gap-1.5';
 
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-950">
-      {/* 極簡頂部進度列（像 EPOP 一樣乾淨，釋放垂直空間） */}
-      <div className="shrink-0 max-w-2xl w-full mx-auto px-4 pt-3 pb-2 flex items-center gap-3">
+    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-950 select-none">
+      {/* 極簡頂部進度列 */}
+      <div className="shrink-0 max-w-2xl w-full mx-auto px-4 pt-3 pb-1.5 flex items-center gap-3">
         <button
           type="button"
           onClick={handleExitQuiz}
@@ -563,16 +593,16 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
       {/* 上半部：題目卡片區（答對前後位置穩定不跳動） */}
       <div className="flex-1 overflow-y-auto px-4 py-2 flex flex-col justify-center">
-        <div className="max-w-2xl w-full mx-auto space-y-4">
+        <div className="max-w-2xl w-full mx-auto">
           <div
-            className={`rounded-3xl border p-5 sm:p-7 space-y-4 transition ${
+            className={`rounded-3xl border p-4 sm:p-7 space-y-3.5 sm:space-y-4 transition ${
               isAnswered
                 ? 'bg-zinc-900/95 border-emerald-400/50 animate-vocab-correct'
                 : 'bg-zinc-900/90 border-zinc-800'
             }`}
           >
-            {/* 完整中文句子 + 目標單字中文解釋（作答中即完整提供，看中文拼英文） */}
-            <div className="space-y-1.5">
+            {/* 完整中文句子 + 目標單字中文解釋（看中文拼英文） */}
+            <div className="space-y-1">
               {currentQuestion.sentenceZh && (
                 <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
                   {currentQuestion.sentenceZh}
@@ -583,9 +613,9 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               </div>
             </div>
 
-            <div className="border-t border-zinc-800/80 pt-4 space-y-2">
+            <div className="border-t border-zinc-800/80 pt-3 sm:pt-4 space-y-1.5">
               {/* 英文語境例句：作答中挖空，答對瞬間補齊為亮綠色高亮膠囊 */}
-              <p className="text-lg sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+              <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
                 {cloze.matchedInSentence ? (
                   <>
                     <span>{cloze.sentenceBefore}</span>
@@ -594,12 +624,10 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                         {completedWordDisplay}
                       </span>
                     ) : (
-                      <span className="inline-flex items-baseline mx-1 px-2.5 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-base sm:text-xl">
+                      <span className="inline-flex items-baseline mx-1 px-2 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-sm sm:text-xl">
                         {typedInput
-                          ? typedInput.padEnd(cloze.expectedWord.length, '_')
-                          : `${cloze.expectedWord[0]}${'_'.repeat(
-                              Math.max(0, cloze.expectedWord.length - 1)
-                            )}`}
+                          ? typedInput.padEnd(wordLen, '_')
+                          : `${cloze.expectedWord[0]}${'_'.repeat(Math.max(0, wordLen - 1))}`}
                         {cloze.preservedSuffix && (
                           <span className="text-zinc-300">{cloze.preservedSuffix}</span>
                         )}
@@ -619,192 +647,256 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               )}
             </div>
 
-            {/* 方案 A 拼字格子區 + 常駐 <input>（始終掛載以維持 iOS 鍵盤穩定性，答對態隱藏不佔版） */}
-            <div className={isAnswered ? 'sr-only pointer-events-none' : 'space-y-2.5 pt-1'}>
-              <div className="flex items-center gap-2">
-                <div
-                  onClick={() => inputRef.current?.focus()}
-                  className="relative flex-1 min-h-[54px] bg-zinc-950 border border-zinc-700/80 focus-within:border-amber-400/70 rounded-2xl px-3 py-2 flex items-center justify-center flex-wrap gap-1.5 cursor-text"
-                >
-                  {cloze.expectedWord.split('').map((targetCh, idx) => {
-                    const typedCh = typedInput[idx];
-                    const hasTyped = typedCh !== undefined;
-                    const isCharRight =
-                      hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
-                    const isCurrentCursor = idx === typedInput.length;
+            {/* 單行自適應字母格子區（不換行；電腦版右側保留 💡 提示鈕，手機版 💡 放於鍵盤左下角） */}
+            {!isAnswered && (
+              <div className="space-y-2 pt-0.5">
+                <div className="flex items-center gap-2">
+                  <div
+                    aria-label="拼字顯示區"
+                    className={`flex-1 min-h-[52px] bg-zinc-950 border border-zinc-700/80 rounded-2xl px-2.5 py-2 flex items-center justify-center flex-nowrap overflow-hidden ${slotGapClass}`}
+                  >
+                    {cloze.expectedWord.split('').map((targetCh, idx) => {
+                      const typedCh = typedInput[idx];
+                      const hasTyped = typedCh !== undefined;
+                      const isCharRight =
+                        hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
+                      const isCurrentCursor = idx === typedInput.length;
 
-                    let boxStyle = 'border-zinc-700 text-zinc-600';
-                    if (hasTyped) {
-                      boxStyle = isCharRight
-                        ? 'border-amber-300/80 text-white bg-zinc-900'
-                        : 'border-rose-500 text-rose-400 bg-rose-500/15';
-                    } else if (isCurrentCursor) {
-                      boxStyle = 'border-amber-400/70 text-zinc-500';
-                    }
+                      let boxStyle = 'border-zinc-700 text-zinc-600';
+                      if (hasTyped) {
+                        boxStyle = isCharRight
+                          ? 'border-amber-300/80 text-white bg-zinc-900'
+                          : 'border-rose-500 text-rose-400 bg-rose-500/15';
+                      } else if (isCurrentCursor) {
+                        boxStyle = 'border-amber-400/70 text-zinc-500';
+                      }
 
-                    return (
-                      <span
-                        key={idx}
-                        className={`w-7 h-9 sm:w-8 sm:h-10 border-b-2 rounded-t-md flex items-center justify-center font-mono text-lg sm:text-xl font-bold select-none transition ${boxStyle}`}
-                      >
-                        {hasTyped ? (
-                          typedCh
-                        ) : idx === 0 && typedInput.length === 0 ? (
-                          <span className="text-zinc-500/50">{targetCh}</span>
-                        ) : (
-                          ''
-                        )}
+                      return (
+                        <span
+                          key={idx}
+                          className={`${slotSizeClass} border-b-2 rounded-t-md flex items-center justify-center font-mono font-bold transition ${boxStyle}`}
+                        >
+                          {hasTyped ? (
+                            typedCh
+                          ) : idx === 0 && typedInput.length === 0 ? (
+                            <span className="text-zinc-500/50">{targetCh}</span>
+                          ) : (
+                            ''
+                          )}
+                        </span>
+                      );
+                    })}
+                    {cloze.preservedSuffix && (
+                      <span className="shrink-0 font-mono text-sm sm:text-lg text-zinc-400 pl-0.5">
+                        {cloze.preservedSuffix}
                       </span>
-                    );
-                  })}
-                  {cloze.preservedSuffix && (
-                    <span className="font-mono text-base sm:text-lg text-zinc-400 pl-0.5 select-none">
-                      {cloze.preservedSuffix}
-                    </span>
-                  )}
+                    )}
+                  </div>
 
-                  {/* 常駐單一 input，換題不銷毀 DOM，並由「下一題」按鈕同步 focus 喚起 iOS 鍵盤 */}
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    inputMode="text"
-                    autoCorrect="off"
-                    autoComplete="off"
-                    spellCheck={false}
-                    autoCapitalize="none"
-                    enterKeyHint="next"
-                    aria-label="拼字輸入框"
-                    value={typedInput}
-                    onChange={handleTypingChange}
-                    className="absolute inset-0 w-full h-full opacity-0 text-[16px] cursor-text"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleRevealHint}
-                  title="查看提示並標記需複習（明天再次出現）"
-                  className={`shrink-0 h-[54px] px-3.5 rounded-2xl border text-sm font-medium flex items-center gap-1 transition cursor-pointer ${
-                    usedHint
-                      ? 'bg-amber-400/20 border-amber-400/60 text-amber-200'
-                      : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
-                  }`}
-                >
-                  <Lightbulb className="w-4 h-4 text-amber-300" />
-                  <span className="hidden sm:inline">提示</span>
-                </button>
-              </div>
-
-              {usedHint ? (
-                <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                  <span>
-                    💡 答案：<strong className="font-mono tracking-wide">{cloze.expectedWord}</strong>
-                    （已記為明天複習，請完整輸入過關）
-                  </span>
+                  {/* 電腦版提示按鈕（手機版改整合至下方純英鍵盤左下角，騰出水平空間給長單字） */}
                   <button
                     type="button"
-                    onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
-                    className="p-1 rounded-full bg-amber-400/20 text-amber-300 shrink-0 cursor-pointer"
+                    onClick={handleRevealHint}
+                    title="查看提示並標記需複習（明天再次出現）"
+                    className={`hidden md:flex shrink-0 h-[52px] px-3.5 rounded-2xl border text-sm font-medium items-center gap-1 transition cursor-pointer ${
+                      usedHint
+                        ? 'bg-amber-400/20 border-amber-400/60 text-amber-200'
+                        : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                    }`}
                   >
-                    <Volume2 className="w-3.5 h-3.5" />
+                    <Lightbulb className="w-4 h-4 text-amber-300" />
+                    <span>提示</span>
                   </button>
                 </div>
-              ) : (
-                <p className="text-[11px] text-zinc-500 text-center">
-                  免按 Enter 即時比對 · 紅字為拼錯字元，可按 Backspace 修改
-                </p>
-              )}
-            </div>
+
+                {usedHint ? (
+                  <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                    <span>
+                      💡 答案：<strong className="font-mono tracking-wide">{cloze.expectedWord}</strong>
+                      （已記為明天複習，請完整輸入過關）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
+                      className="p-1 rounded-full bg-amber-400/20 text-amber-300 shrink-0 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <p className="hidden md:block text-[11px] text-zinc-500 text-center">
+                    直接用實體鍵盤輸入（開著中文輸入法也能直接打英文）· 紅字可按 Backspace 修改
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 下半部：答對檢視態才展開的 EPOP 風格「與手機鍵盤等高」底部操作區 */}
-      {isAnswered && (
-        <div
-          style={{ minHeight: `${keyboardHeight}px` }}
-          className="shrink-0 bg-zinc-900/95 border-t border-zinc-800 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] md:min-h-0 md:py-5 flex flex-col justify-between"
-        >
-          <div className="max-w-2xl w-full mx-auto flex-1 flex flex-col justify-between gap-4">
-            {/* 上排工具列：單字膠囊（點聽單字）＋ 收入自建生字庫 */}
-            <div className="flex items-center justify-between gap-2 flex-wrap border-b border-zinc-800/80 pb-3">
-              <button
-                type="button"
-                onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
-                className="px-4 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-base inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
-              >
-                <span>{cloze.expectedWord}</span>
-                <Volume2 className="w-4 h-4 text-amber-300" />
-              </button>
-
-              <button
-                type="button"
-                disabled={isCurrentInUserVocab}
-                onClick={() => onSaveToUserVocab(currentQuestion, lastAnsweredSrs || undefined)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 transition ${
-                  isCurrentInUserVocab
-                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 cursor-default'
-                    : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200 hover:border-amber-400/50 cursor-pointer'
-                }`}
-              >
-                {isCurrentInUserVocab ? (
-                  <>
-                    <BookmarkCheck className="w-3.5 h-3.5" />
-                    已在生字庫
-                  </>
-                ) : (
-                  <>
-                    <BookmarkPlus className="w-3.5 h-3.5 text-amber-300" />
-                    ＋ 收入自建生字庫
-                  </>
-                )}
-              </button>
+      {/* 下半部固定等高容器：手機作答顯示純英 QWERTY 鍵盤；答對後無縫切換為 EPOP 大按鈕操作區 */}
+      <div
+        className={`shrink-0 bg-zinc-900/95 border-t border-zinc-800 ${
+          isAnswered
+            ? 'h-[236px] md:h-auto'
+            : 'h-[236px] md:hidden'
+        }`}
+      >
+        {!isAnswered ? (
+          /* 手機端自製純英文 QWERTY 鍵盤（徹底移除 iOS ^ v ✓ 遮擋列與底部 🌐／🎙️ 列） */
+          <div
+            aria-label="純英文虛擬鍵盤"
+            className="h-full px-1.5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] flex flex-col justify-between gap-1.5"
+          >
+            {/* Row 1: Q - P */}
+            <div className="flex items-center gap-1">
+              {QWERTY_ROW_1.map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => handleAppendChar(ch)}
+                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                >
+                  {ch}
+                </button>
+              ))}
             </div>
 
-            {/* 下排三顆 EPOP 風格大拇指按鈕：慢速語速 / 重聽整句 / 下一題 */}
-            <div className="grid grid-cols-3 gap-3 my-auto">
-              <button
-                type="button"
-                onClick={handleToggleSlowAndReplay}
-                className={`h-28 sm:h-24 rounded-2xl border flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer ${
-                  practiceSlow
-                    ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
-                    : 'bg-zinc-950/90 hover:bg-zinc-800/90 border-zinc-800 text-zinc-300'
-                }`}
-              >
-                <Gauge className="w-7 h-7" />
-                <span className="text-xs font-semibold">
-                  {practiceSlow ? '慢速 0.75x' : '正常 1.0x'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSpeakText(currentQuestion.sentenceEn, activeSpeechRate)}
-                className="h-28 sm:h-24 rounded-2xl bg-zinc-950/90 hover:bg-zinc-800/90 border border-zinc-800 text-zinc-100 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
-              >
-                <Volume2 className="w-7 h-7 text-amber-300" />
-                <span className="text-xs font-semibold">重聽整句</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleNextQuestion}
-                className="h-28 sm:h-24 rounded-2xl bg-amber-300 hover:bg-amber-200 border border-amber-200 text-zinc-950 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer shadow-lg shadow-amber-400/10"
-              >
-                <Play className="w-7 h-7 fill-current" />
-                <span className="text-xs font-bold">
-                  {qIdx + 1 < deck.length ? '下一題' : '完成結算'}
-                </span>
-              </button>
+            {/* Row 2: A - L */}
+            <div className="flex items-center gap-1 px-[5%]">
+              {QWERTY_ROW_2.map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => handleAppendChar(ch)}
+                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                >
+                  {ch}
+                </button>
+              ))}
             </div>
 
-            <p className="hidden md:block text-[11px] text-zinc-500 text-center">
-              快捷鍵：按 <kbd className="text-zinc-300">Enter</kbd> 或 <kbd className="text-zinc-300">Space</kbd> 進入下一題 · 按 <kbd className="text-zinc-300">R</kbd> 重聽整句
-            </p>
+            {/* Row 3: 💡 + Z - M + ⌫ */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleRevealHint}
+                aria-label="查看答案提示"
+                title="查看提示並標記需複習"
+                className={`w-12 h-12 rounded-lg border flex items-center justify-center active:scale-95 transition-transform touch-manipulation cursor-pointer ${
+                  usedHint
+                    ? 'bg-amber-400/25 border-amber-400/70 text-amber-200'
+                    : 'bg-zinc-950 border-zinc-700 text-amber-300'
+                }`}
+              >
+                <Lightbulb className="w-5 h-5" />
+              </button>
+
+              {QWERTY_ROW_3.map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => handleAppendChar(ch)}
+                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                >
+                  {ch}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={handleBackspace}
+                aria-label="退格刪除"
+                className="w-12 h-12 rounded-lg bg-zinc-700/90 hover:bg-zinc-600 active:bg-zinc-500 active:scale-95 text-zinc-100 flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+              >
+                <Delete className="w-5 h-5" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          /* 答對檢視態底部大按鈕面板（與手機自製鍵盤高度 100% 等高無縫銜接） */
+          <div className="h-full px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:py-5 flex flex-col justify-between">
+            <div className="max-w-2xl w-full mx-auto flex-1 flex flex-col justify-between gap-3">
+              {/* 上排工具列：單字膠囊（點聽單字）＋ 收入自建生字庫 */}
+              <div className="flex items-center justify-between gap-2 flex-wrap border-b border-zinc-800/80 pb-2.5">
+                <button
+                  type="button"
+                  onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
+                  className="px-4 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-base inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
+                >
+                  <span>{cloze.expectedWord}</span>
+                  <Volume2 className="w-4 h-4 text-amber-300" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isCurrentInUserVocab}
+                  onClick={() => onSaveToUserVocab(currentQuestion, lastAnsweredSrs || undefined)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 transition ${
+                    isCurrentInUserVocab
+                      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 cursor-default'
+                      : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200 hover:border-amber-400/50 cursor-pointer'
+                  }`}
+                >
+                  {isCurrentInUserVocab ? (
+                    <>
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                      已在生字庫
+                    </>
+                  ) : (
+                    <>
+                      <BookmarkPlus className="w-3.5 h-3.5 text-amber-300" />
+                      ＋ 收入自建生字庫
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* 下排三顆 EPOP 風格大拇指按鈕：慢速語速 / 重聽整句 / 下一題 */}
+              <div className="grid grid-cols-3 gap-3 my-auto">
+                <button
+                  type="button"
+                  onClick={handleToggleSlowAndReplay}
+                  className={`h-24 rounded-2xl border flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer ${
+                    practiceSlow
+                      ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                      : 'bg-zinc-950/90 hover:bg-zinc-800/90 border-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  <Gauge className="w-6 h-6" />
+                  <span className="text-xs font-semibold">
+                    {practiceSlow ? '慢速 0.75x' : '正常 1.0x'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSpeakText(currentQuestion.sentenceEn, activeSpeechRate)}
+                  className="h-24 rounded-2xl bg-zinc-950/90 hover:bg-zinc-800/90 border border-zinc-800 text-zinc-100 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
+                >
+                  <Volume2 className="w-6 h-6 text-amber-300" />
+                  <span className="text-xs font-semibold">重聽整句</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleNextQuestion}
+                  className="h-24 rounded-2xl bg-amber-300 hover:bg-amber-200 border border-amber-200 text-zinc-950 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer shadow-lg shadow-amber-400/10"
+                >
+                  <Play className="w-6 h-6 fill-current" />
+                  <span className="text-xs font-bold">
+                    {qIdx + 1 < deck.length ? '下一題' : '完成結算'}
+                  </span>
+                </button>
+              </div>
+
+              <p className="hidden md:block text-[11px] text-zinc-500 text-center">
+                快捷鍵：按 <kbd className="text-zinc-300">Enter</kbd> 或 <kbd className="text-zinc-300">Space</kbd> 進入下一題 · 按 <kbd className="text-zinc-300">R</kbd> 重聽整句
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
