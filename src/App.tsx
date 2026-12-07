@@ -3,11 +3,13 @@ import { flushSync } from 'react-dom';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import { GEMINI_MODELS } from './lib/geminiModels';
 import {
+  MODEL_COOLDOWN_MS,
   TRANSLATE_CHUNK_SIZE,
   TRANSLATE_RETRY_BATCH_SIZE,
   buildTranslationBatchPrompt,
   cleanZhPrefix,
   formatTranslationToast,
+  getOrderedModelsByHealth,
   isUsableTranslation,
   parseTranslationBatchResponse,
 } from './lib/articleTranslate';
@@ -499,6 +501,7 @@ export default function App() {
   const hasResumedRef = useRef(bootstrap.resume !== null);
   const translationControllersRef = useRef<Map<string, AbortController>>(new Map());
   const activeTranslationIdsRef = useRef<Set<string>>(new Set());
+  const modelCooldownUntilRef = useRef<Map<string, number>>(new Map());
 
   const currentScope = accountScope(authSession);
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
@@ -1652,9 +1655,19 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         runController.signal.addEventListener('abort', onAbort, { once: true });
       });
 
-    const runGeminiBatch = async (batchIndices: number[], includeHeader: boolean) => {
+    const runGeminiBatch = async (
+      batchIndices: number[],
+      includeHeader: boolean,
+      notifyFallback?: () => void
+    ) => {
       if (batchIndices.length === 0) {
-        return { parsed: null, aborted: false, authError: false, rateLimited: false };
+        return {
+          parsed: null,
+          aborted: false,
+          authError: false,
+          rateLimited: false,
+          serviceUnavailable: false,
+        };
       }
 
       const prompt = buildTranslationBatchPrompt(
@@ -1663,12 +1676,25 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       );
 
       let sawRateLimit = false;
+      let sawServiceUnavailable = false;
       let sawAuthError = false;
       let nonAuthFailure = false;
 
-      for (const model of GEMINI_MODELS) {
+      const candidateModels = getOrderedModelsByHealth(
+        GEMINI_MODELS,
+        modelCooldownUntilRef.current
+      );
+
+      for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+        const model = candidateModels[mIdx];
         if (runController.signal.aborted) {
-          return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+          return {
+            parsed: null,
+            aborted: true,
+            authError: false,
+            rateLimited: sawRateLimit,
+            serviceUnavailable: sawServiceUnavailable,
+          };
         }
         try {
           const aiRes = await fetchWithTimeout(
@@ -1679,11 +1705,17 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
               signal: runController.signal,
             },
-            40000
+            15000
           );
 
           if (runController.signal.aborted) {
-            return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+            return {
+              parsed: null,
+              aborted: true,
+              authError: false,
+              rateLimited: sawRateLimit,
+              serviceUnavailable: sawServiceUnavailable,
+            };
           }
 
           if (!aiRes.ok) {
@@ -1691,6 +1723,13 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             if (aiRes.status === 429) {
               sawRateLimit = true;
               nonAuthFailure = true;
+              modelCooldownUntilRef.current.set(model, Date.now() + MODEL_COOLDOWN_MS);
+              if (mIdx + 1 < candidateModels.length) notifyFallback?.();
+            } else if (aiRes.status === 500 || aiRes.status === 502 || aiRes.status === 503 || aiRes.status === 504) {
+              sawServiceUnavailable = true;
+              nonAuthFailure = true;
+              modelCooldownUntilRef.current.set(model, Date.now() + MODEL_COOLDOWN_MS);
+              if (mIdx + 1 < candidateModels.length) notifyFallback?.();
             } else if (
               aiRes.status === 401 ||
               aiRes.status === 403 ||
@@ -1736,17 +1775,33 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               })
             );
             if (parsed.translations.size > 0) {
-              return { parsed, aborted: false, authError: false, rateLimited: false };
+              modelCooldownUntilRef.current.delete(model);
+              return {
+                parsed,
+                aborted: false,
+                authError: false,
+                rateLimited: false,
+                serviceUnavailable: false,
+              };
             }
           }
 
           nonAuthFailure = true;
         } catch {
           if (runController.signal.aborted) {
-            return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+            return {
+              parsed: null,
+              aborted: true,
+              authError: false,
+              rateLimited: sawRateLimit,
+              serviceUnavailable: sawServiceUnavailable,
+            };
           }
+          sawServiceUnavailable = true;
           nonAuthFailure = true;
-          // 單一模型逾時或錯誤則切換下一個備援模型
+          modelCooldownUntilRef.current.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          if (mIdx + 1 < candidateModels.length) notifyFallback?.();
+          // 單一模型逾時或錯誤則立即切換下一個備援模型
         }
       }
 
@@ -1755,6 +1810,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         aborted: runController.signal.aborted,
         authError: sawAuthError && !nonAuthFailure,
         rateLimited: sawRateLimit,
+        serviceUnavailable: sawServiceUnavailable,
       };
     };
 
@@ -1767,6 +1823,14 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
     let anyAuthError = false;
     let anyRateLimit = false;
+    let anyServiceUnavailable = false;
+    let fallbackNotified = false;
+    const notifyFallbackOnce = () => {
+      if (fallbackNotified) return;
+      fallbackNotified = true;
+      showToast('⚠️ 模型暫時忙碌，自動切換備援模型...');
+    };
+    const skipSecondPassIndices = new Set<number>();
 
     try {
       // Pass 1：每批最多 15 句（固定送局部編號 1..N），單批失敗不中斷後面批次
@@ -1781,7 +1845,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         if (batchIndices.length === 0) continue;
 
         const isFirstChunk = start === 0;
-        const outcome = await runGeminiBatch(batchIndices, isFirstChunk);
+        const outcome = await runGeminiBatch(batchIndices, isFirstChunk, notifyFallbackOnce);
         if (outcome.aborted || runController.signal.aborted) return;
 
         if (outcome.authError) {
@@ -1791,6 +1855,9 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         if (outcome.rateLimited) {
           anyRateLimit = true;
         }
+        if (outcome.serviceUnavailable) {
+          anyServiceUnavailable = true;
+        }
 
         if (outcome.parsed) {
           for (const idx of outcome.parsed.translations.keys()) {
@@ -1799,41 +1866,54 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
           const missing = outcome.parsed.missingIndices;
           if (missing.length > 0 && missing.length < batchIndices.length && !runController.signal.aborted) {
-            await pauseWithAbort(400);
+            await pauseWithAbort(200);
             if (runController.signal.aborted) return;
-            const retryOutcome = await runGeminiBatch(missing, false);
+            const retryOutcome = await runGeminiBatch(missing, false, notifyFallbackOnce);
             if (retryOutcome.aborted || runController.signal.aborted) return;
             if (retryOutcome.rateLimited) anyRateLimit = true;
+            if (retryOutcome.serviceUnavailable) anyServiceUnavailable = true;
             if (retryOutcome.parsed) {
               for (const idx of retryOutcome.parsed.translations.keys()) {
                 translatedIndices.add(idx);
               }
             }
           }
-        } else if (start === 0 && anyRateLimit && translatedIndices.size === 0) {
-          // 第一批三個模型皆 429 限流時不再繼續空耗後續額度
-          break;
+
+          if (end < sentences.length && !runController.signal.aborted) {
+            showToast(`✨ 已翻譯 ${translatedIndices.size} / ${sentences.length} 句，繼續處理中...`);
+          }
+        } else {
+          if (batchIndices.length <= TRANSLATE_RETRY_BATCH_SIZE) {
+            for (const idx of batchIndices) skipSecondPassIndices.add(idx);
+          }
+          if (start === 0 && anyRateLimit && translatedIndices.size === 0) {
+            // 第一批三個模型皆 429 限流時不再繼續空耗後續額度
+            break;
+          }
         }
 
         if (end < sentences.length && !runController.signal.aborted) {
-          await pauseWithAbort(400);
+          await pauseWithAbort(200);
         }
       }
 
-      // Pass 2：前文已翻出部分句子代表 Key 可用，針對剩餘漏段改用較小批次（8 句）補救一次
+      // Pass 2：前文已翻出部分句子代表 Key 可用，針對剩餘較大漏段（> 8 句失敗）改用較小批次補救一次
       if (!runController.signal.aborted && !anyAuthError && translatedIndices.size > 0) {
         const remainingIndices: number[] = [];
         for (let i = 0; i < sentences.length; i++) {
-          if (!translatedIndices.has(i)) remainingIndices.push(i);
+          if (!translatedIndices.has(i) && !skipSecondPassIndices.has(i)) {
+            remainingIndices.push(i);
+          }
         }
         for (let pos = 0; pos < remainingIndices.length; pos += TRANSLATE_RETRY_BATCH_SIZE) {
           if (runController.signal.aborted) return;
           const subBatch = remainingIndices.slice(pos, pos + TRANSLATE_RETRY_BATCH_SIZE);
-          await pauseWithAbort(400);
+          await pauseWithAbort(200);
           if (runController.signal.aborted) return;
-          const recoveryOutcome = await runGeminiBatch(subBatch, false);
+          const recoveryOutcome = await runGeminiBatch(subBatch, false, notifyFallbackOnce);
           if (recoveryOutcome.aborted || runController.signal.aborted) return;
           if (recoveryOutcome.rateLimited) anyRateLimit = true;
+          if (recoveryOutcome.serviceUnavailable) anyServiceUnavailable = true;
           if (recoveryOutcome.parsed) {
             for (const idx of recoveryOutcome.parsed.translations.keys()) {
               translatedIndices.add(idx);
@@ -1847,6 +1927,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
           formatTranslationToast(translatedIndices.size, sentences.length, {
             authError: anyAuthError,
             rateLimited: anyRateLimit,
+            serviceUnavailable: anyServiceUnavailable,
           })
         );
       }

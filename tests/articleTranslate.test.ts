@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MODEL_COOLDOWN_MS,
   TRANSLATE_CHUNK_SIZE,
   buildTranslationBatchPrompt,
   cleanZhPrefix,
   findPendingSentenceIndices,
   formatTranslationToast,
+  getOrderedModelsByHealth,
   isPendingTranslationText,
   isUsableTranslation,
   parseTranslationBatchResponse,
@@ -186,6 +188,33 @@ test('findPendingSentenceIndices, usability checks, and formatTranslationToast c
 
   assert.match(formatTranslationToast(42, 42), /42 \/ 42/);
   assert.match(formatTranslationToast(30, 42), /30 \/ 42.*12 句/);
+  assert.match(formatTranslationToast(15, 19, { serviceUnavailable: true }), /503/);
   assert.match(formatTranslationToast(0, 42, { authError: true }), /API Key/);
+  assert.match(formatTranslationToast(0, 42, { serviceUnavailable: true }), /503/);
   assert.match(formatTranslationToast(0, 42, { rateLimited: true }), /429/);
 });
+
+test('getOrderedModelsByHealth deprioritizes cooled models for MODEL_COOLDOWN_MS and restores them on expiry', () => {
+  const models = ['m1-lite', 'm2-lite', 'm3-flash'];
+  const cooldown = new Map<string, number>([['m1-lite', 1000 + MODEL_COOLDOWN_MS]]);
+
+  assert.deepEqual(
+    getOrderedModelsByHealth(models, cooldown, 5000),
+    ['m2-lite', 'm3-flash', 'm1-lite']
+  );
+
+  // 所有模型皆冷卻中仍維持可用嘗試順序
+  cooldown.set('m2-lite', 1000 + MODEL_COOLDOWN_MS);
+  cooldown.set('m3-flash', 1000 + MODEL_COOLDOWN_MS);
+  assert.deepEqual(
+    getOrderedModelsByHealth(models, cooldown, 5000),
+    ['m1-lite', 'm2-lite', 'm3-flash']
+  );
+
+  // 冷卻到期後自動恢復原優先序
+  assert.deepEqual(
+    getOrderedModelsByHealth(models, cooldown, 1000 + MODEL_COOLDOWN_MS + 1),
+    ['m1-lite', 'm2-lite', 'm3-flash']
+  );
+});
+

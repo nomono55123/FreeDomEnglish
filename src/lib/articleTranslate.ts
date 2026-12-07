@@ -239,10 +239,30 @@ export function findPendingSentenceIndices(
   return missing;
 }
 
+export const MODEL_COOLDOWN_MS = 2 * 60 * 1000;
+
+export function getOrderedModelsByHealth(
+  models: readonly string[],
+  cooldownUntil: ReadonlyMap<string, number>,
+  now = Date.now()
+): string[] {
+  const healthy: string[] = [];
+  const cooled: string[] = [];
+  for (const model of models) {
+    const until = cooldownUntil.get(model) ?? 0;
+    if (until > now) {
+      cooled.push(model);
+    } else {
+      healthy.push(model);
+    }
+  }
+  return [...healthy, ...cooled];
+}
+
 export function formatTranslationToast(
   translatedCount: number,
   totalCount: number,
-  options?: { authError?: boolean; rateLimited?: boolean }
+  options?: { authError?: boolean; rateLimited?: boolean; serviceUnavailable?: boolean }
 ): string {
   if (options?.authError && translatedCount === 0) {
     return '⚠️ Gemini API Key 無效或權限不足，請檢查設定';
@@ -252,10 +272,17 @@ export function formatTranslationToast(
   }
   if (translatedCount > 0) {
     const missing = Math.max(0, totalCount - translatedCount);
+    if (options?.serviceUnavailable) {
+      return `⚠️ 已翻譯 ${translatedCount} / ${totalCount} 句（尚有 ${missing} 句因 Gemini 503 忙碌未完成，可點「重新翻譯」補齊）`;
+    }
     return `⚠️ 已翻譯 ${translatedCount} / ${totalCount} 句（尚有 ${missing} 句未完成，可點「重新翻譯」補齊）`;
+  }
+  if (options?.serviceUnavailable) {
+    return '⚠️ Gemini 伺服器暫時忙碌（503），請稍後再點「重新翻譯」';
   }
   if (options?.rateLimited) {
     return '⚠️ Gemini 免費額度暫時受限（429），請稍後再點「重新翻譯」';
   }
   return '⚠️ 翻譯暫時受限，請稍後再點「重新翻譯」';
 }
+

@@ -6,6 +6,17 @@ export interface GeminiThrottleOptions {
   sleep?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
 }
 
+export function extractGeminiModelKey(input: RequestInfo | URL): string {
+  const urlStr =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+  const match = urlStr.match(/\/models\/([^:?/]+)/);
+  return match?.[1] || '__default__';
+}
+
 export function createAbortError(): Error {
   try {
     return new DOMException('Aborted', 'AbortError');
@@ -47,14 +58,14 @@ export function sleepWithSignal(
 export function createGeminiThrottledFetch(options: GeminiThrottleOptions) {
   const {
     origFetch,
-    minIntervalMs = 5000,
-    retryDelaysMs = [12000],
+    minIntervalMs = 2500,
+    retryDelaysMs = [],
     now = () => Date.now(),
     sleep = sleepWithSignal,
   } = options;
 
-  let queue: Promise<void> = Promise.resolve();
-  let lastCallAt = -Infinity;
+  const queuesByModel = new Map<string, Promise<void>>();
+  const lastCallAtByModel = new Map<string, number>();
 
   return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const signal = init?.signal ?? null;
@@ -62,11 +73,15 @@ export function createGeminiThrottledFetch(options: GeminiThrottleOptions) {
       return Promise.reject(createAbortError());
     }
 
+    const modelKey = extractGeminiModelKey(input);
+    const prevQueue = queuesByModel.get(modelKey) ?? Promise.resolve();
+
     const runTask = async (): Promise<Response> => {
       if (signal?.aborted) {
         throw createAbortError();
       }
 
+      const lastCallAt = lastCallAtByModel.get(modelKey) ?? -Infinity;
       const waitMs = Math.max(0, minIntervalMs - (now() - lastCallAt));
       if (waitMs > 0) {
         await sleep(waitMs, signal);
@@ -76,7 +91,7 @@ export function createGeminiThrottledFetch(options: GeminiThrottleOptions) {
         throw createAbortError();
       }
 
-      lastCallAt = now();
+      lastCallAtByModel.set(modelKey, now());
       let res = await origFetch(input, init);
 
       for (const delayMs of retryDelaysMs) {
@@ -90,18 +105,19 @@ export function createGeminiThrottledFetch(options: GeminiThrottleOptions) {
         if (signal?.aborted) {
           throw createAbortError();
         }
-        lastCallAt = now();
+        lastCallAtByModel.set(modelKey, now());
         res = await origFetch(input, init);
       }
 
       return res;
     };
 
-    const queuedPromise = queue.then(runTask, runTask);
-    queue = queuedPromise.then(
+    const queuedPromise = prevQueue.then(runTask, runTask);
+    const nextQueue = queuedPromise.then(
       () => undefined,
       () => undefined
     );
+    queuesByModel.set(modelKey, nextQueue);
 
     if (!signal) {
       return queuedPromise;

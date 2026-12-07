@@ -1,6 +1,62 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGeminiThrottledFetch } from '../src/lib/geminiThrottle.ts';
+import {
+  createGeminiThrottledFetch,
+  extractGeminiModelKey,
+} from '../src/lib/geminiThrottle.ts';
+
+test('extractGeminiModelKey extracts Gemini model IDs and falls back to __default__', () => {
+  assert.equal(
+    extractGeminiModelKey(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=abc'
+    ),
+    'gemini-3.5-flash-lite'
+  );
+  assert.equal(
+    extractGeminiModelKey('https://generativelanguage.googleapis.com/chunk1'),
+    '__default__'
+  );
+});
+
+test('switching to a different backup model runs immediately (0ms wait) while same-model calls respect minIntervalMs', async () => {
+  let fakeNow = 10_000;
+  const sleeps: number[] = [];
+
+  const throttled = createGeminiThrottledFetch({
+    minIntervalMs: 2500,
+    now: () => fakeNow,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      fakeNow += ms;
+    },
+    origFetch: async (input) => {
+      fakeNow += 100;
+      if (String(input).includes('gemini-3.5-flash-lite')) {
+        return new Response('overloaded', { status: 503 });
+      }
+      return new Response('ok', { status: 200 });
+    },
+  });
+
+  // 主力模型回 503，立即切備胎模型不該多睡
+  const r1 = await throttled(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=k'
+  );
+  assert.equal(r1.status, 503);
+
+  const r2 = await throttled(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=k'
+  );
+  assert.equal(r2.status, 200);
+  assert.deepEqual(sleeps, []);
+
+  // 同一備胎模型連續第二批才需要依 2500ms 節流
+  const r3 = await throttled(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=k'
+  );
+  assert.equal(r3.status, 200);
+  assert.deepEqual(sleeps, [2400]);
+});
 
 test('first request executes immediately even with small mock timestamps, then paces subsequent calls', async () => {
   let fakeNow = 100;

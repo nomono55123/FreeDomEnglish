@@ -29,8 +29,8 @@ function saveStoredGeminiKey(apiKey: string) {
 const _origFetch = window.fetch.bind(window);
 const throttledGeminiFetch = createGeminiThrottledFetch({
   origFetch: _origFetch,
-  minIntervalMs: 5000,
-  retryDelaysMs: [12000],
+  minIntervalMs: 2500,
+  retryDelaysMs: [],
 });
 
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
