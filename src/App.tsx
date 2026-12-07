@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import { GEMINI_MODELS } from './lib/geminiModels';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
@@ -36,6 +37,7 @@ import {
   type VocabPracticeMode,
 } from './lib/vocabSrs';
 import { VocabClozeQuiz } from './components/VocabClozeQuiz';
+import { AudioQuiz } from './components/AudioQuiz';
 import {
   buildPdfFilename,
   buildPdfBodyHtml,
@@ -466,11 +468,14 @@ export default function App() {
   const [vocabPracticeMode, setVocabPracticeMode] = useState<VocabPracticeMode>('user');
   const [vocabQuizCount, setVocabQuizCount] = useState<number>(10);
   const [isPracticeSessionActive, setIsPracticeSessionActive] = useState<boolean>(false);
+  const [practiceType, setPracticeType] = useState<'spelling' | 'listening'>('spelling');
+  const [isAudioQuizActive, setIsAudioQuizActive] = useState<boolean>(false);
 
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const articleSequenceRef = useRef<boolean>(false);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const isLookupOpenRef = useRef<boolean>(false);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
@@ -1026,13 +1031,17 @@ export default function App() {
     });
 
   useEffect(() => {
-    window.speechSynthesis.cancel();
-    const sessionId = ++playSessionRef.current;
-
+    const wasArticlePlaying = articleSequenceRef.current;
+    articleSequenceRef.current = isPlaying;
     if (!isPlaying) {
       pendingTitleAnnounceRef.current = null;
-      return;
+      // 文章本來就沒在播：playSessionRef 可能正被隨堂考等朗讀使用，不可打斷
+      if (!wasArticlePlaying) return;
     }
+
+    window.speechSynthesis.cancel();
+    const sessionId = ++playSessionRef.current;
+    if (!isPlaying) return;
 
     sentenceStartTimeRef.current = Date.now();
     const sentence = currentArticle.sentences[currentIndex];
@@ -1099,6 +1108,13 @@ export default function App() {
       window.speechSynthesis.cancel();
     };
   }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
+
+  // 隨堂考開始前同步停文章：flushSync 讓播放 effect 的 cleanup 在返回前跑完，不會切掉隨堂考的第一句
+  const stopArticleForQuiz = () => {
+    articleSequenceRef.current = false;
+    pendingTitleAnnounceRef.current = null;
+    flushSync(() => setIsPlaying(false));
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -3891,24 +3907,62 @@ ${chunkEn}`;
         {/* 視圖 4：獨立單字練習分頁（專注寬敞模式） */}
         {activeTab === 'practice' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
-            <VocabClozeQuiz
-              mode={vocabPracticeMode}
-              onModeChange={setVocabPracticeMode}
-              questionCount={vocabQuizCount}
-              onQuestionCountChange={setVocabQuizCount}
-              userVocab={vocabList}
-              builtinSrs={builtinSrs}
-              onRecordAnswer={handleRecordQuizAnswer}
-              onSaveToUserVocab={savePracticeWordToUserVocab}
-              onSpeakText={(text, rateOverride) =>
-                speakText(text, 'en-US', playSessionRef.current, rateOverride)
-              }
-              onStopSpeaking={() => {
-                ++playSessionRef.current;
-                try { window.speechSynthesis.cancel(); } catch {}
-              }}
-              onSessionActiveChange={setIsPracticeSessionActive}
-            />
+            {!isPracticeSessionActive && (
+              <div className="max-w-2xl w-full mx-auto px-5 sm:px-8 pt-4 flex justify-end shrink-0">
+                <div className="flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-800 p-1">
+                  {(
+                    [
+                      ['spelling', '拼字'],
+                      ['listening', '聽力'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setPracticeType(id)}
+                      aria-pressed={practiceType === id}
+                      disabled={practiceType !== id && (isPracticeSessionActive || isAudioQuizActive)}
+                      className={`text-xs px-3.5 py-1 rounded-full cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+                        practiceType === id ? 'bg-amber-400/15 text-amber-300 font-medium' : 'text-zinc-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {practiceType === 'spelling' ? (
+              <VocabClozeQuiz
+                mode={vocabPracticeMode}
+                onModeChange={setVocabPracticeMode}
+                questionCount={vocabQuizCount}
+                onQuestionCountChange={setVocabQuizCount}
+                userVocab={vocabList}
+                builtinSrs={builtinSrs}
+                onRecordAnswer={handleRecordQuizAnswer}
+                onSaveToUserVocab={savePracticeWordToUserVocab}
+                onSpeakText={(text, rateOverride) =>
+                  speakText(text, 'en-US', playSessionRef.current, rateOverride)
+                }
+                onStopSpeaking={() => {
+                  ++playSessionRef.current;
+                  try { window.speechSynthesis.cancel(); } catch {}
+                }}
+                onSessionActiveChange={setIsPracticeSessionActive}
+              />
+            ) : (
+              <AudioQuiz
+                key={currentScope}
+                vocabList={vocabList}
+                speakText={speakText}
+                playSessionRef={playSessionRef}
+                showToast={showToast}
+                isPlaying={isPlaying}
+                stopArticle={stopArticleForQuiz}
+                onActiveChange={setIsAudioQuizActive}
+              />
+            )}
           </div>
         )}
 
