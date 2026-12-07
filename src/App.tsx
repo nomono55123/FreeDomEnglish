@@ -3286,6 +3286,7 @@ ${chunkEn}`;
                 <span className="max-w-[60px] truncate">{authSession.username}</span>
                 <span className="text-amber-400">切換</span>
               </button>
+              {!(activeTab === 'practice' && practiceType === 'listening') && (
               <button
                 onClick={() => {
                   setPocketMode(true);
@@ -3297,6 +3298,7 @@ ${chunkEn}`;
               >
                 🌙 口袋
               </button>
+              )}
             </div>
             <div className="hidden md:flex items-center gap-2 min-w-0">
               <span className="text-sm font-medium text-white truncate">{currentArticle.title}</span>
