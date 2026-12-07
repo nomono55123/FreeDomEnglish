@@ -440,6 +440,7 @@ export default function App() {
 
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const audioQuizPosRef = useRef<number>(0);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
   const prevBtnTimerRef = useRef<number | null>(null);
@@ -1215,6 +1216,11 @@ export default function App() {
     const cached = contextCache[contextId];
 
     const fallbackDict = QUICK_DICTIONARY[clean];
+    // 只在視窗由關到開時記錄；擴展片語、換字不可覆寫
+    if (!selectedWord) {
+      wasPlayingBeforeLookupRef.current = isPlaying;
+      if (isPlaying) setIsPlaying(false);
+    }
     setSelectedWord({
       word: clean,
       phonetic: cached?.phonetic || fallbackDict?.phonetic || '查詢中...',
@@ -1352,12 +1358,18 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     }
   };
 
+  const closeLookup = () => {
+    setSelectedWord(null);
+    if (wasPlayingBeforeLookupRef.current) setIsPlaying(true);
+    wasPlayingBeforeLookupRef.current = false;
+  };
+
   const addSelectedToVocab = () => {
     if (!selectedWord) return;
     const cleanWord = normalizeVocabWord(selectedWord.word) || selectedWord.word.trim().toLowerCase();
     if (vocabList.some((v) => v.word.toLowerCase() === cleanWord)) {
       showToast('此單字已在生字庫中');
-      setSelectedWord(null);
+      closeLookup();
       return;
     }
     const newItem: VocabItem = {
@@ -1390,7 +1402,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       geminiKey,
     });
     showToast(`✅ 已加入並同步生字：${cleanWord}`);
-    setSelectedWord(null);
+    closeLookup();
   };
 
   const removeFromVocab = (id: string, word: string) => {
@@ -2710,7 +2722,7 @@ ${chunkEn}`;
       {/* 單字快查彈窗 */}
       {selectedWord && (
         <div
-          onClick={() => setSelectedWord(null)}
+          onClick={closeLookup}
           className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4"
         >
           <div
@@ -2730,7 +2742,7 @@ ${chunkEn}`;
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">{selectedWord.phonetic}</p>
               </div>
-              <button onClick={() => setSelectedWord(null)} className="text-zinc-500 p-1">
+              <button onClick={closeLookup} className="text-zinc-500 p-1">
                 <X className="w-5 h-5" />
               </button>
             </div>
