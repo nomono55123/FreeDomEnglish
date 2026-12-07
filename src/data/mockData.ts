@@ -31,6 +31,9 @@ export interface VocabItem {
   sentenceEn: string;
   sentenceZh: string;
   seenCount: number;
+  isTested?: boolean;
+  intervalDays?: number;
+  nextReviewAt?: number;
 }
 
 export const INITIAL_ARTICLES: Article[] = [

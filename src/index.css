@@ -1,4 +1,4 @@
-﻿@import "tailwindcss";
+@import "tailwindcss";
 
 /* 全站極簡深色滾輪，隱藏 Windows 預設白色粗捲軸 */
 * {
@@ -59,4 +59,23 @@ html, body {
   background-color: #0c0c0e !important;
   color-scheme: dark;
   overscroll-behavior: none;
+}
+
+@keyframes vocab-correct-pop {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+  40% {
+    transform: scale(1.03);
+    box-shadow: 0 0 0 8px rgba(52, 211, 153, 0.25);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+.animate-vocab-correct {
+  animation: vocab-correct-pop 0.55s ease-out;
 }
