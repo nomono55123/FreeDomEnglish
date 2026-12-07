@@ -11,6 +11,7 @@ export interface SrsRecord {
   isTested: boolean;
   intervalDays: number;
   nextReviewAt: number;
+  srsUpdatedAt?: number;
 }
 
 export interface BuiltinVocabEntry {
@@ -365,6 +366,20 @@ export function mergeVocabCandidates(
   }
 
   return Array.from(byKey.values());
+}
+
+type SrsComparable = Pick<VocabItem, 'isTested' | 'nextReviewAt' | 'srsUpdatedAt'>;
+
+export function preferIncomingSrs(_existing: SrsComparable, _incoming: SrsComparable): boolean {
+  throw new Error('not implemented');
+}
+
+export function mergeVocabOnPull<T extends VocabItem>(
+  _server: T[],
+  _local: T[],
+  _deleted: Set<string>
+): T[] {
+  throw new Error('not implemented');
 }
 
 export function mergeBuiltinSrsMaps(

@@ -256,3 +256,167 @@ test('extractTypingKeyAction prioritizes physical KeyA-Z code so OS Chinese IME 
   assert.equal(extractTypingKeyAction({ code: 'KeyC', key: 'c', metaKey: true }), null);
   assert.equal(extractTypingKeyAction({ code: 'Enter', key: 'Enter' }), null);
 });
+
+// ---- T023: cross-device SRS merge follows the latest answer ----
+
+import { preferIncomingSrs, mergeVocabOnPull } from '../src/lib/vocabSrs.ts';
+import type { VocabItem } from '../src/data/mockData.ts';
+
+const NOW = 1_700_000_000_000;
+
+const vocab = (word: string, opts: Partial<VocabItem> = {}): VocabItem => ({
+  id: `id-${word}`,
+  word,
+  phonetic: '/.../',
+  meaning: 'm',
+  sentenceEn: 's',
+  sentenceZh: 'z',
+  seenCount: 1,
+  ...opts,
+});
+
+// stale schedule left on the other side: far future, no answer timestamp
+const stale = { isTested: true, intervalDays: 30, nextReviewAt: NOW + 30 * DAY_MS };
+// fresh wrong answer: earlier nextReviewAt, but answered later
+const wrong = { isTested: true, intervalDays: 1, nextReviewAt: NOW + DAY_MS, srsUpdatedAt: NOW };
+
+test('preferIncomingSrs: both timestamped -> later answer wins, equal keeps existing', () => {
+  const older = { isTested: true, nextReviewAt: NOW + 30 * DAY_MS, srsUpdatedAt: NOW - 1 };
+  const newer = { isTested: true, nextReviewAt: NOW + DAY_MS, srsUpdatedAt: NOW };
+  assert.equal(preferIncomingSrs(older, newer), true);
+  assert.equal(preferIncomingSrs(newer, older), false);
+  assert.equal(
+    preferIncomingSrs(
+      { isTested: false, nextReviewAt: 1, srsUpdatedAt: NOW },
+      { isTested: true, nextReviewAt: 2, srsUpdatedAt: NOW }
+    ),
+    false
+  );
+});
+
+test('preferIncomingSrs: only one side timestamped -> that side wins', () => {
+  assert.equal(preferIncomingSrs(stale, wrong), true);
+  assert.equal(preferIncomingSrs(wrong, stale), false);
+  assert.equal(preferIncomingSrs({}, { srsUpdatedAt: 0 }), true);
+  assert.equal(preferIncomingSrs({ srsUpdatedAt: 0 }, { isTested: true, nextReviewAt: NOW }), false);
+});
+
+test('preferIncomingSrs: no timestamps -> previous rule', () => {
+  const early = { isTested: true, nextReviewAt: 100 };
+  const late = { isTested: true, nextReviewAt: 200 };
+  assert.equal(preferIncomingSrs(early, late), true);
+  assert.equal(preferIncomingSrs(late, early), false);
+  assert.equal(preferIncomingSrs(late, { ...late }), false);
+  assert.equal(preferIncomingSrs({ isTested: false, nextReviewAt: 200 }, early), true);
+  assert.equal(preferIncomingSrs(early, { isTested: false, nextReviewAt: 100 }), false);
+  assert.equal(preferIncomingSrs({}, {}), false);
+});
+
+test('mergeVocabOnPull: a wrong-answer reset is not overwritten by a stale schedule', () => {
+  const fromServer = mergeVocabOnPull(
+    [vocab('apple', { id: 'srv', ...wrong })],
+    [vocab('apple', { id: 'loc', ...stale })],
+    new Set()
+  );
+  assert.deepEqual(fromServer, [vocab('apple', { id: 'srv', ...wrong })]);
+
+  const fromLocal = mergeVocabOnPull(
+    [vocab('apple', { id: 'srv', ...stale })],
+    [vocab('apple', { id: 'loc', ...wrong })],
+    new Set()
+  );
+  assert.deepEqual(fromLocal, [vocab('apple', { id: 'loc', ...wrong })]);
+
+  const laterAnswer = mergeVocabOnPull(
+    [vocab('apple', { id: 'srv', ...stale, srsUpdatedAt: NOW - 1000 })],
+    [vocab('apple', { id: 'loc', ...wrong })],
+    new Set()
+  );
+  assert.equal(laterAnswer[0].id, 'loc');
+});
+
+test('mergeVocabOnPull: blacklist, blank keys, normalized word and insertion order', () => {
+  const merged = mergeVocabOnPull(
+    [vocab(' Banana ', { id: 's1' }), vocab('gone', { id: 's2' }), vocab('  ', { id: 's3' }), vocab('cherry', { id: 's4' })],
+    [vocab('apple', { id: 'l1' }), vocab('CHERRY', { id: 'l2', ...wrong }), vocab('Gone', { id: 'l3', ...wrong })],
+    new Set(['gone'])
+  );
+  assert.deepEqual(
+    merged.map((v) => [v.word, v.id]),
+    [['banana', 's1'], ['cherry', 'l2'], ['apple', 'l1']]
+  );
+});
+
+// verbatim copy of the inline merge that lived in App.tsx before T023
+function legacyMergeVocab(server: VocabItem[], local: VocabItem[], deletedSet: Set<string>): VocabItem[] {
+  const byKey = new Map<string, VocabItem>();
+  for (const item of [...server, ...local]) {
+    const key = item.word.trim().toLowerCase();
+    if (!key || deletedSet.has(key)) continue;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...item, word: key });
+    } else {
+      const useNew =
+        (item.nextReviewAt || 0) > (existing.nextReviewAt || 0) ||
+        (!existing.isTested && Boolean(item.isTested));
+      if (useNew) {
+        byKey.set(key, { ...item, word: key });
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+test('mergeVocabOnPull: identical to the previous inline logic when no timestamps exist', () => {
+  let seed = 23;
+  const rng = () => {
+    seed = (seed * 48271) % 2147483647;
+    return seed / 2147483647;
+  };
+  const pick = <T>(arr: T[]): T => arr[Math.floor(rng() * arr.length)];
+  const words = ['apple', 'Apple ', ' APPLE', 'banana', 'Banana', 'cherry', 'date', 'elder', '', '   '];
+  let nextId = 0;
+  const randomList = () =>
+    Array.from({ length: Math.floor(rng() * 9) }, () => {
+      const item = vocab(pick(words), { id: `r${nextId++}` });
+      const isTested = pick([undefined, false, true]);
+      const nextReviewAt = pick([undefined, 0, 100, 200, 300]);
+      if (isTested !== undefined) item.isTested = isTested;
+      if (nextReviewAt !== undefined) item.nextReviewAt = nextReviewAt;
+      return item;
+    });
+
+  for (let i = 0; i < 2000; i++) {
+    const server = randomList();
+    const local = randomList();
+    const deleted = new Set(['apple', 'banana', 'cherry'].filter(() => rng() < 0.15));
+    const expected = legacyMergeVocab(server, local, deleted);
+    assert.deepEqual(mergeVocabOnPull(server, local, deleted), expected, `case ${i}`);
+  }
+});
+
+test('mergeBuiltinSrsMaps: latest answer wins in both directions, ties keep server', () => {
+  assert.deepEqual(mergeBuiltinSrsMaps({ a: stale }, { a: wrong }), { a: wrong });
+  assert.deepEqual(mergeBuiltinSrsMaps({ a: wrong }, { a: stale }), { a: wrong });
+
+  const older = { ...stale, srsUpdatedAt: NOW - 1000 };
+  assert.deepEqual(mergeBuiltinSrsMaps({ a: wrong }, { a: older }), { a: wrong });
+  assert.deepEqual(mergeBuiltinSrsMaps({ a: older }, { a: wrong }), { a: wrong });
+
+  const tie = { ...stale, srsUpdatedAt: NOW };
+  assert.deepEqual(mergeBuiltinSrsMaps({ a: tie, b: stale }, { a: wrong, c: stale }), {
+    a: wrong,
+    b: stale,
+    c: stale,
+  });
+});
+
+test('computeNextSrs stamps srsUpdatedAt on all three branches', () => {
+  assert.equal(computeNextSrs(undefined, false, NOW).srsUpdatedAt, NOW);
+  assert.equal(computeNextSrs(undefined, true, NOW).srsUpdatedAt, NOW);
+  assert.equal(
+    computeNextSrs({ isTested: true, intervalDays: 7, srsUpdatedAt: NOW - 1 }, true, NOW).srsUpdatedAt,
+    NOW
+  );
+});
