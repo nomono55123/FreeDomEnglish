@@ -738,58 +738,58 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
       <div
         className={`shrink-0 bg-zinc-900/95 border-t border-zinc-800 ${
           isAnswered
-            ? 'h-[236px] md:h-auto'
-            : 'h-[236px] md:hidden'
+            ? 'h-[calc(216px+env(safe-area-inset-bottom))] md:h-auto'
+            : 'h-[calc(216px+env(safe-area-inset-bottom))] md:hidden'
         }`}
       >
         {!isAnswered ? (
           /* 手機端自製純英文 QWERTY 鍵盤（徹底移除 iOS ^ v ✓ 遮擋列與底部 🌐／🎙️ 列） */
           <div
             aria-label="純英文虛擬鍵盤"
-            className="h-full px-1.5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] flex flex-col justify-between gap-1.5"
+            className="h-full px-1.5 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] flex flex-col justify-between gap-2"
           >
-            {/* Row 1: Q - P */}
+            {/* Row 1: q - p */}
             <div className="flex items-center gap-1">
               {QWERTY_ROW_1.map((ch) => (
                 <button
                   key={ch}
                   type="button"
                   onClick={() => handleAppendChar(ch)}
-                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                  className="flex-1 h-[56px] rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-[24px] font-semibold leading-none flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
                 >
                   {ch}
                 </button>
               ))}
             </div>
 
-            {/* Row 2: A - L */}
+            {/* Row 2: a - l */}
             <div className="flex items-center gap-1 px-[5%]">
               {QWERTY_ROW_2.map((ch) => (
                 <button
                   key={ch}
                   type="button"
                   onClick={() => handleAppendChar(ch)}
-                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                  className="flex-1 h-[56px] rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-[24px] font-semibold leading-none flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
                 >
                   {ch}
                 </button>
               ))}
             </div>
 
-            {/* Row 3: 💡 + Z - M + ⌫ */}
+            {/* Row 3: 💡 + z - m + ⌫ */}
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={handleRevealHint}
                 aria-label="查看答案提示"
                 title="查看提示並標記需複習"
-                className={`w-12 h-12 rounded-lg border flex items-center justify-center active:scale-95 transition-transform touch-manipulation cursor-pointer ${
+                className={`w-12 h-[56px] rounded-lg border flex items-center justify-center active:scale-95 transition-transform touch-manipulation cursor-pointer ${
                   usedHint
                     ? 'bg-amber-400/25 border-amber-400/70 text-amber-200'
                     : 'bg-zinc-950 border-zinc-700 text-amber-300'
                 }`}
               >
-                <Lightbulb className="w-5 h-5" />
+                <Lightbulb className="w-6 h-6" />
               </button>
 
               {QWERTY_ROW_3.map((ch) => (
@@ -797,7 +797,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   key={ch}
                   type="button"
                   onClick={() => handleAppendChar(ch)}
-                  className="flex-1 h-12 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-lg font-medium flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                  className="flex-1 h-[56px] rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-amber-300 active:text-zinc-950 active:scale-95 text-white text-[24px] font-semibold leading-none flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
                 >
                   {ch}
                 </button>
@@ -807,9 +807,9 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                 type="button"
                 onClick={handleBackspace}
                 aria-label="退格刪除"
-                className="w-12 h-12 rounded-lg bg-zinc-700/90 hover:bg-zinc-600 active:bg-zinc-500 active:scale-95 text-zinc-100 flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
+                className="w-12 h-[56px] rounded-lg bg-zinc-700/90 hover:bg-zinc-600 active:bg-zinc-500 active:scale-95 text-zinc-100 flex items-center justify-center transition-transform touch-manipulation cursor-pointer"
               >
-                <Delete className="w-5 h-5" />
+                <Delete className="w-6 h-6" />
               </button>
             </div>
           </div>
