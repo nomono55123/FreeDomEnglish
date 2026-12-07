@@ -27,6 +27,7 @@ import {
   scopedStorageKey,
   cleanPendingVocabMeaning,
 } from './lib/accountStorage';
+import { resolveResumePosition } from './lib/resumePosition';
 import {
   formatRelativeReviewTime,
   mergeBuiltinSrsMaps,
@@ -369,12 +370,21 @@ const loadScopedAccountData = (session: AuthSession | null) => {
   };
 };
 
+// 上次閱讀位置只存本機，不進 /api/sync
+const readResumePosition = (scope: string, articles: Article[]) =>
+  resolveResumePosition(
+    safeJsonParse<unknown>(localStorage.getItem(scopedStorageKey(scope, 'last_position')), null),
+    articles
+  );
+
 export default function App() {
   const [bootstrap] = useState(() => {
     const session = readStoredAuthSession();
+    const data = loadScopedAccountData(session);
     return {
       session,
-      data: loadScopedAccountData(session),
+      data,
+      resume: readResumePosition(accountScope(session), data.articles),
     };
   });
   const initialData = bootstrap.data;
@@ -396,8 +406,10 @@ export default function App() {
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabType>('library');
-  const [currentArticleId, setCurrentArticleId] = useState<string>(initialData.articles[0]?.id || 'art-1');
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [currentArticleId, setCurrentArticleId] = useState<string>(
+    bootstrap.resume?.articleId || initialData.articles[0]?.id || 'art-1'
+  );
+  const [currentIndex, setCurrentIndex] = useState<number>(bootstrap.resume?.index ?? 0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('bilingual');
@@ -473,6 +485,7 @@ export default function App() {
     bootstrap.session && !bootstrap.session.isGuest ? bootstrap.session.username : null
   );
   const skipInitialPullForUserRef = useRef<string | null>(null);
+  const hasResumedRef = useRef(bootstrap.resume !== null);
 
   const currentScope = accountScope(authSession);
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
@@ -497,8 +510,10 @@ export default function App() {
     setFetchedHistory(data.fetchedHistory);
     setQuizAnswers(data.quizAnswers);
     setBuiltinSrs(data.builtinSrs);
-    setCurrentArticleId(data.articles[0]?.id || 'art-1');
-    setCurrentIndex(0);
+    const resume = readResumePosition(scope, data.articles);
+    hasResumedRef.current = resume !== null;
+    setCurrentArticleId(resume?.articleId || data.articles[0]?.id || 'art-1');
+    setCurrentIndex(resume?.index ?? 0);
 
     if (persistToStorage && scope !== '__anon__') {
       try {
@@ -774,7 +789,7 @@ export default function App() {
           }
           const { kept } = pruneExpiredUnstarredArticles(Array.from(mergedMap.values()));
           const mergedList = sortArticles(kept, 'newest');
-          if (currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
+          if (!hasResumedRef.current && currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
             setCurrentArticleId(mergedList[0].id);
           }
           if (pushBackIfNeeded && mergedList.length > serverData.articles.length) {
@@ -889,8 +904,12 @@ export default function App() {
     };
   }, [authSession?.username, geminiKey]);
 
+  // 只在「切換進」書庫時拉取；開機那次已由登入拉取負責。比對前一個分頁，StrictMode 重跑 effect 也不會誤觸
+  const prevTabRef = useRef<TabType>(activeTab);
   useEffect(() => {
-    if (activeTab === 'library') {
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = activeTab;
+    if (activeTab === 'library' && prevTab !== 'library') {
       pullAndMergeFromServer(false);
     }
   }, [activeTab]);
@@ -914,8 +933,18 @@ export default function App() {
   }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, geminiKey, authSession?.username, currentScope]);
 
   useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try {
+      localStorage.setItem(
+        scopedStorageKey(currentScope, 'last_position'),
+        JSON.stringify({ articleId: currentArticleId, index: currentIndex })
+      );
+    } catch {}
+  }, [currentArticleId, currentIndex, authSession, currentScope]);
+
+  useEffect(() => {
     activeSentenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [currentIndex, currentArticleId]);
+  }, [currentIndex, currentArticleId, activeTab]);
 
   const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
     const controller = new AbortController();
@@ -3471,8 +3500,8 @@ ${chunkEn}`;
         {/* 視圖 2：獨立文章書庫分頁（支援難度與興趣主題雙軸篩選） */}
         {activeTab === 'library' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-3xl w-full mx-auto space-y-4">
-            {/* 輕量「繼續閱讀」快捷條：一鍵回到目前載入文章 */}
-            {currentArticle && (
+            {/* 輕量「繼續閱讀」快捷條：一鍵回到目前載入文章與上次句子 */}
+            {articles.some((a) => a.id === currentArticleId) && currentArticle && (
               <div className="bg-zinc-900/90 border border-amber-400/30 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[11px] text-amber-300/90 font-medium">

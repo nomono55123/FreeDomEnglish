@@ -51,7 +51,7 @@
   * `data/mockData.ts`：內建初始示範文章與資料型別定義（含 `VocabItem` SRS 欄位）
   * `App.tsx`：核心主程式（播放器、書庫篩選、生字庫、費曼筆記、API 串接與雲端同步）
   * `index.css`：Tailwind v4 全局樣式、答對動畫與自訂捲軸設定
-  * `lib/`：純邏輯模組（`geminiModels.ts`、`announce.ts`、`syncDedupe.ts`、`phrase.ts`、`easyEnglish.ts`、`articleQuality.ts`、`articleDedupe.ts`、`articleSort.ts`、`comprehensionQuiz.ts`、`accountStorage.ts`、`pdfExport.ts`、`vocabSrs.ts`）
+  * `lib/`：純邏輯模組（`geminiModels.ts`、`announce.ts`、`syncDedupe.ts`、`phrase.ts`、`easyEnglish.ts`、`articleQuality.ts`、`articleDedupe.ts`、`articleSort.ts`、`comprehensionQuiz.ts`、`accountStorage.ts`、`pdfExport.ts`、`vocabSrs.ts`、`resumePosition.ts`）
   * `main.tsx`：React 掛載入口；另負責 Gemini key 讀存、覆寫 `window.fetch`（Gemini 請求限速與 `429` 退避重試、`/api/sync` 夾帶與還原 key、`/api/translate` 先走 Google Apps Script）
 * `functions/api/[[route]].ts`：Cloudflare Pages Functions 後端（`/api/*` 全部路由）
 * `tests/`：`node:test` 測試（`npm test`）
@@ -108,6 +108,7 @@
 * `hydrogen_auth_session`：登入工作階段 `{ username, token, isGuest? }`
 * `hydrogen_gemini_key`：使用者自填的 Google Gemini API Key
 * `hydrogen_auto_resume_lookup`：查字視窗關閉後是否自動續播（`1` 開啟／`0` 維持暫停）
+* `last_position`（依帳號隔離為 `hydrogen_u:<帳號>:last_position`）：本機上次閱讀之文章 ID 與句子索引（僅存本機，不同步至伺服器）
 * `hydrogen_articles`（依帳號隔離為 `..._articles`）：文章書庫陣列 `Article[]`（含中英對照句陣列 `sentences`、骨架 `summary`、`keywords`、`isStarred`）
 * `hydrogen_vocab`（依帳號隔離）：語境生字庫陣列 `VocabItem[]`（含單字、音標、語境釋義、出處原句與 SRS 欄位 `isTested` / `intervalDays` / `nextReviewAt`）
 * `builtin_srs`（依帳號隔離）：內建 NGSL / TOEIC 單字已測驗之 SRS 排程映射表 `Record<string, SrsRecord>`
@@ -150,7 +151,7 @@
 ### ✅ 已改進項目
 | 規格章節 | 項目 | 實作細節 |
 | :--- | :--- | :--- |
-| **1** | **首頁預設為文章列表 + 續讀捷徑** | 將初始 `activeTab` 改為 `'library'`（並將電腦左側與手機底部導覽首位改為書庫）；書庫頂部加入輕量「繼續閱讀」快捷條，顯示目前載入文章與句數進度，一鍵切回閱讀播放器。 |
+| **1** | **首頁預設為文章列表 + 續讀捷徑** | 將初始 `activeTab` 改為 `'library'`（並將電腦左側與手機底部導覽首位改為書庫）；書庫頂部加入輕量「繼續閱讀」快捷條，並整併 PR #12 優化：`last_position` 本機記憶（重新整理後恢復上次文章與句數且開機同步不覆蓋）、`prevTabRef` 防重複拉取及切回播放器自動捲到目前句。 |
 | **2** | **查詢生字時自動暫停播放** | `handleWordClick` 開啟查字視窗時立即暫停朗讀並取消語音，以 `wasPlayingBeforeLookupRef` 記錄開啟前狀態（擴展前後詞時不覆蓋）；設定頁提供「查字關閉後自動續播 / 維持暫停」切換開關，關閉視窗／加入生字皆統一執行。 |
 | **3.1** | **獨立「單字練習」分頁 ＋ EPOP 風格兩段式拼字** | 獨立新增「單字練習」分頁（電腦自動隱藏右側費曼筆記欄、手機作答中隱藏頂部與底部列）；「生字庫」回歸純淨清單管理。作答中顯示完整中文句意與單字釋義（不進場朗讀、無字母音），單行自適應寬度格子防止長單字折行；拼對後原地亮綠補齊單字、**自動朗讀完整英文例句一次**，並在底部等高區域切換為「慢速 / 重聽 / 下一題」與「＋收入自建生字庫」面板。 |
 | **3.2** | **SRS 間隔重複與抽題排程** | 每個單字記錄 `isTested`、`intervalDays`、`nextReviewAt`（同步至雲端 KV）；新字對 → `30` 天，複習對 → 間隔翻倍（`30→60→120…`），點 `💡` 答錯 → 重置為 `1` 天後複習再翻倍；自選單次題數 $n$，依 **40% 新字 + 60% 到期複習** 抽題並支援互補填滿；無可測字詞時顯示完成提示與最近複習時間。 |
