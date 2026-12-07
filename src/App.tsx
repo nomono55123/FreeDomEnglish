@@ -31,6 +31,7 @@ import { resolveResumePosition } from './lib/resumePosition';
 import {
   formatRelativeReviewTime,
   mergeBuiltinSrsMaps,
+  mergeVocabOnPull,
   type QuizCandidate,
   type SrsRecord,
   type VocabPracticeMode,
@@ -814,23 +815,7 @@ export default function App() {
               const delRaw = localStorage.getItem(scopedStorageKey(scope, 'deleted_vocab'));
               if (delRaw) deletedSet = new Set<string>(JSON.parse(delRaw));
             } catch {}
-            const byKey = new Map<string, VocabItem>();
-            for (const item of [...serverData.vocabList, ...prev]) {
-              const key = item.word.trim().toLowerCase();
-              if (!key || deletedSet.has(key)) continue;
-              const existing = byKey.get(key);
-              if (!existing) {
-                byKey.set(key, { ...item, word: key });
-              } else {
-                const useNew =
-                  (item.nextReviewAt || 0) > (existing.nextReviewAt || 0) ||
-                  (!existing.isTested && Boolean(item.isTested));
-                if (useNew) {
-                  byKey.set(key, { ...item, word: key });
-                }
-              }
-            }
-            return Array.from(byKey.values());
+            return mergeVocabOnPull<VocabItem>(serverData.vocabList, prev, deletedSet);
           });
         }
         if (Array.isArray(serverData.capturedIds)) {
@@ -1469,6 +1454,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 isTested: nextSrs.isTested,
                 intervalDays: nextSrs.intervalDays,
                 nextReviewAt: nextSrs.nextReviewAt,
+                srsUpdatedAt: nextSrs.srsUpdatedAt,
               }
             : v
         )
@@ -1500,6 +1486,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       isTested: nextSrs?.isTested ?? candidate.isTested,
       intervalDays: nextSrs?.intervalDays ?? candidate.intervalDays,
       nextReviewAt: nextSrs?.nextReviewAt ?? candidate.nextReviewAt,
+      srsUpdatedAt: nextSrs?.srsUpdatedAt,
     };
     const nextVocab = [newItem, ...vocabList];
     setVocabList(nextVocab);
