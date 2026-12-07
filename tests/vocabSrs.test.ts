@@ -14,23 +14,25 @@ import {
   type BuiltinVocabEntry,
 } from '../src/lib/vocabSrs.ts';
 
-test('computeNextSrs follows 30d new, doubling on review, and 1d reset on hint/error', () => {
+test('computeNextSrs follows 7d new, doubling capped at 180d, and 1d reset on hint/error', () => {
   const now = 1_700_000_000_000;
 
-  // Un-tested new word answered correctly -> 30 days
+  // Un-tested new word answered correctly -> 7 days
   const firstPass = computeNextSrs(undefined, true, now);
   assert.equal(firstPass.isTested, true);
-  assert.equal(firstPass.intervalDays, 30);
-  assert.equal(firstPass.nextReviewAt, now + 30 * DAY_MS);
+  assert.equal(firstPass.intervalDays, 7);
+  assert.equal(firstPass.nextReviewAt, now + 7 * DAY_MS);
 
-  // Reviewed again correctly -> 60 -> 120 days
-  const secondPass = computeNextSrs(firstPass, true, now);
-  assert.equal(secondPass.intervalDays, 60);
-  const thirdPass = computeNextSrs(secondPass, true, now);
-  assert.equal(thirdPass.intervalDays, 120);
+  // Reviewed again correctly -> 14 -> 28 -> 56 -> 112 -> 180 -> 180 days
+  let latest = firstPass;
+  for (const days of [14, 28, 56, 112, 180, 180]) {
+    latest = computeNextSrs(latest, true, now);
+    assert.equal(latest.intervalDays, days);
+    assert.equal(latest.nextReviewAt, now + days * DAY_MS);
+  }
 
   // Clicked hint (wrong) -> resets to 1 day
-  const reset = computeNextSrs(thirdPass, false, now);
+  const reset = computeNextSrs(latest, false, now);
   assert.equal(reset.isTested, true);
   assert.equal(reset.intervalDays, 1);
   assert.equal(reset.nextReviewAt, now + DAY_MS);
@@ -40,6 +42,16 @@ test('computeNextSrs follows 30d new, doubling on review, and 1d reset on hint/e
   assert.equal(afterReset1.intervalDays, 2);
   const afterReset2 = computeNextSrs(afterReset1, true, now);
   assert.equal(afterReset2.intervalDays, 4);
+});
+
+test('computeNextSrs caps older long intervals at 180d on a correct review', () => {
+  const now = 1_700_000_000_000;
+
+  for (const intervalDays of [120, 150, 200]) {
+    const next = computeNextSrs({ isTested: true, intervalDays }, true, now);
+    assert.equal(next.intervalDays, 180, `from ${intervalDays}d`);
+    assert.equal(next.nextReviewAt, now + 180 * DAY_MS);
+  }
 });
 
 const makeCandidate = (
