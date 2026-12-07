@@ -2,6 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { syncPayloadKey, pushedKeyFor, isPushAccepted } from './lib/syncDedupe';
 import { GEMINI_MODELS } from './lib/geminiModels';
+import {
+  TRANSLATE_CHUNK_SIZE,
+  TRANSLATE_RETRY_BATCH_SIZE,
+  buildTranslationBatchPrompt,
+  cleanZhPrefix,
+  formatTranslationToast,
+  isUsableTranslation,
+  parseTranslationBatchResponse,
+} from './lib/articleTranslate';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
 import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
 import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
@@ -244,10 +253,6 @@ const normalizeDifficultyBadge = (rawLevel: string | undefined, sentences: { en:
   return 'Med';
 };
 
-const cleanZhPrefix = (zh: string) =>
-  (zh || '')
-    .replace(/^(?:潤飾|EN|ZH|中文|翻譯|譯文)\s*[:：]\s*/i, '')
-    .trim();
 const difficultyBadgeClass = (level: DifficultyLevel) => {
   if (level === 'Easy') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
   if (level === 'Hard') return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
@@ -492,6 +497,8 @@ export default function App() {
   );
   const skipInitialPullForUserRef = useRef<string | null>(null);
   const hasResumedRef = useRef(bootstrap.resume !== null);
+  const translationControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const activeTranslationIdsRef = useRef<Set<string>>(new Set());
 
   const currentScope = accountScope(authSession);
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
@@ -782,9 +789,10 @@ export default function App() {
           const mergedMap = new Map<string, Article>();
           for (const srvArt of normalizedServerArts) {
             const locArt = localById.get(srvArt.id);
+            const locTranslating = activeTranslationIdsRef.current.has(srvArt.id);
             const locDone = locArt?.sentences?.some((s) => s.zh && !s.zh.startsWith('⏳'));
             const srvPending = srvArt.sentences?.some((s: any) => (s.zh || '').startsWith('⏳'));
-            const base = locDone || srvPending ? (locArt || srvArt) : srvArt;
+            const base = locTranslating || locDone || srvPending ? (locArt || srvArt) : srvArt;
             mergedMap.set(srvArt.id, {
               ...base,
               quiz: base.quiz || srvArt.quiz || locArt?.quiz,
@@ -938,11 +946,21 @@ export default function App() {
 
   const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
     const controller = new AbortController();
+    const externalSignal = options.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(url, { ...options, signal: controller.signal });
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   };
 
@@ -1242,6 +1260,7 @@ export default function App() {
       showToast('至少需保留一篇文章');
       return;
     }
+    translationControllersRef.current.get(id)?.abort();
     const target = articles.find((a) => a.id === id);
     const remaining = articles.filter((a) => a.id !== id);
     const nextHistory = target
@@ -1609,30 +1628,48 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       return;
     }
 
+    translationControllersRef.current.get(articleId)?.abort();
+    const runController = new AbortController();
+    translationControllersRef.current.set(articleId, runController);
+    activeTranslationIdsRef.current.add(articleId);
+
     showToast('✨ AI 正在逐段直譯與在地化潤飾...');
 
-    const CHUNK_SIZE = 15;
-    let polishedCount = 0;
+    const pauseWithAbort = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (runController.signal.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          runController.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        runController.signal.addEventListener('abort', onAbort, { once: true });
+      });
 
-    for (let start = 0; start < sentences.length; start += CHUNK_SIZE) {
-      const end = Math.min(start + CHUNK_SIZE, sentences.length);
-      const isFirstChunk = start === 0;
+    const runGeminiBatch = async (batchIndices: number[], includeHeader: boolean) => {
+      if (batchIndices.length === 0) {
+        return { parsed: null, aborted: false, authError: false, rateLimited: false };
+      }
 
-      const chunkEn = sentences
-        .slice(start, end)
-        .map((s, offset) => `[${start + offset + 1}] ${s.en}`)
-        .join('\n');
+      const prompt = buildTranslationBatchPrompt(
+        batchIndices.map((idx) => sentences[idx]),
+        includeHeader
+      );
 
-      const headerSpec = isFirstChunk
-        ? `請在第一行先輸出：TITLE: 精準傳神的台灣繁中標題\n第二行輸出：SUMMARY: 一句話白話文點破文章核心\n第三行輸出：KEYWORDS: 關鍵英文詞1, 關鍵英文詞2, 關鍵英文詞3\n接著`
-        : '';
+      let sawRateLimit = false;
+      let sawAuthError = false;
+      let nonAuthFailure = false;
 
-      const prompt = `你是一位台灣資深外電編譯。請將下列英文句子直接翻譯並潤飾為自然流暢、去翻譯腔的台灣繁體中文（意譯優先，符合科普雜誌或《報導者》風格，嚴禁生硬直譯，也絕不可保留英文原句）。
-${headerSpec}嚴格按編號 [${start + 1}] 到 [${end}] 逐行輸出繁體中文譯文，不要多餘解釋：
-${chunkEn}`;
-
-      let chunkSuccess = false;
       for (const model of GEMINI_MODELS) {
+        if (runController.signal.aborted) {
+          return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+        }
         try {
           const aiRes = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -1640,72 +1677,184 @@ ${chunkEn}`;
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+              signal: runController.signal,
             },
-            22000
+            40000
           );
-          if (!aiRes.ok) continue;
+
+          if (runController.signal.aborted) {
+            return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+          }
+
+          if (!aiRes.ok) {
+            const errBody = await aiRes.text().catch(() => '');
+            if (aiRes.status === 429) {
+              sawRateLimit = true;
+              nonAuthFailure = true;
+            } else if (
+              aiRes.status === 401 ||
+              aiRes.status === 403 ||
+              (aiRes.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errBody))
+            ) {
+              sawAuthError = true;
+            } else {
+              nonAuthFailure = true;
+            }
+            continue;
+          }
 
           const aiData = await aiRes.json();
           const outText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          if (!outText.trim()) continue;
-
-          let polishedTitle = '';
-          let polishedSummary = '';
-          let polishedKeywords: string[] | null = null;
-          const chunkMap = new Map<number, string>();
-
-          for (const line of outText.split('\n')) {
-            const t = line.trim().replace(/^\*+|\*+$/g, '');
-            if (isFirstChunk && /^TITLE\s*[:：]/i.test(t)) {
-              polishedTitle = t.replace(/^TITLE\s*[:：]\s*/i, '').trim();
-            } else if (isFirstChunk && /^SUMMARY\s*[:：]/i.test(t)) {
-              polishedSummary = t.replace(/^SUMMARY\s*[:：]\s*/i, '').trim();
-            } else if (isFirstChunk && /^KEYWORDS\s*[:：]/i.test(t)) {
-              polishedKeywords = t
-                .replace(/^KEYWORDS\s*[:：]\s*/i, '')
-                .split(/[,，]/)
-                .map((k: string) => k.trim())
-                .filter(Boolean);
-            } else {
-              const m = t.match(/^(?:\[?(\d+)\]?[\s.:：)-]+)\s*(.+)$/);
-              if (m) chunkMap.set(parseInt(m[1], 10) - 1, cleanZhPrefix(m[2]));
-            }
+          if (!outText.trim()) {
+            nonAuthFailure = true;
+            continue;
           }
 
-          if (chunkMap.size > 0) {
-            polishedCount += chunkMap.size;
+          const parsed = parseTranslationBatchResponse(
+            outText,
+            batchIndices,
+            sentences,
+            includeHeader
+          );
+
+          if (parsed.translations.size > 0 || (includeHeader && (parsed.meta.title || parsed.meta.summary))) {
             setArticles((prev) =>
               prev.map((a) => {
                 if (a.id !== articleId) return a;
                 return {
                   ...a,
-                  title: polishedTitle || a.title,
-                  summary: polishedSummary || a.summary,
-                  keywords: polishedKeywords && polishedKeywords.length > 0 ? polishedKeywords : a.keywords,
+                  title: parsed.meta.title || a.title,
+                  summary: parsed.meta.summary || a.summary,
+                  keywords:
+                    parsed.meta.keywords && parsed.meta.keywords.length > 0
+                      ? parsed.meta.keywords
+                      : a.keywords,
                   sentences: a.sentences.map((s, idx) =>
-                    chunkMap.has(idx) ? { ...s, zh: chunkMap.get(idx)! } : s
+                    parsed.translations.has(idx) ? { ...s, zh: parsed.translations.get(idx)! } : s
                   ),
                 };
               })
             );
-            chunkSuccess = true;
-            break;
+            if (parsed.translations.size > 0) {
+              return { parsed, aborted: false, authError: false, rateLimited: false };
+            }
           }
+
+          nonAuthFailure = true;
         } catch {
+          if (runController.signal.aborted) {
+            return { parsed: null, aborted: true, authError: false, rateLimited: sawRateLimit };
+          }
+          nonAuthFailure = true;
           // 單一模型逾時或錯誤則切換下一個備援模型
         }
       }
 
-      if (!chunkSuccess) break;
-      if (end < sentences.length) {
-        await new Promise((r) => setTimeout(r, 1200));
+      return {
+        parsed: null,
+        aborted: runController.signal.aborted,
+        authError: sawAuthError && !nonAuthFailure,
+        rateLimited: sawRateLimit,
+      };
+    };
+
+    const translatedIndices = new Set<number>();
+    for (let i = 0; i < sentences.length; i++) {
+      if (isUsableTranslation(sentences[i].zh, sentences[i].en)) {
+        translatedIndices.add(i);
       }
     }
 
-    if (polishedCount > 0) {
-      showToast(`✨ 翻譯與潤飾完成（共 ${polishedCount} 句）！`);
-    } else {
-      showToast('⚠️ 翻譯暫時受限，請稍後再點「重新翻譯」');
+    let anyAuthError = false;
+    let anyRateLimit = false;
+
+    try {
+      // Pass 1：每批最多 15 句（固定送局部編號 1..N），單批失敗不中斷後面批次
+      for (let start = 0; start < sentences.length; start += TRANSLATE_CHUNK_SIZE) {
+        if (runController.signal.aborted) return;
+
+        const end = Math.min(start + TRANSLATE_CHUNK_SIZE, sentences.length);
+        const batchIndices: number[] = [];
+        for (let idx = start; idx < end; idx++) {
+          if (!translatedIndices.has(idx)) batchIndices.push(idx);
+        }
+        if (batchIndices.length === 0) continue;
+
+        const isFirstChunk = start === 0;
+        const outcome = await runGeminiBatch(batchIndices, isFirstChunk);
+        if (outcome.aborted || runController.signal.aborted) return;
+
+        if (outcome.authError) {
+          anyAuthError = true;
+          if (translatedIndices.size === 0) break;
+        }
+        if (outcome.rateLimited) {
+          anyRateLimit = true;
+        }
+
+        if (outcome.parsed) {
+          for (const idx of outcome.parsed.translations.keys()) {
+            translatedIndices.add(idx);
+          }
+
+          const missing = outcome.parsed.missingIndices;
+          if (missing.length > 0 && missing.length < batchIndices.length && !runController.signal.aborted) {
+            await pauseWithAbort(400);
+            if (runController.signal.aborted) return;
+            const retryOutcome = await runGeminiBatch(missing, false);
+            if (retryOutcome.aborted || runController.signal.aborted) return;
+            if (retryOutcome.rateLimited) anyRateLimit = true;
+            if (retryOutcome.parsed) {
+              for (const idx of retryOutcome.parsed.translations.keys()) {
+                translatedIndices.add(idx);
+              }
+            }
+          }
+        } else if (start === 0 && anyRateLimit && translatedIndices.size === 0) {
+          // 第一批三個模型皆 429 限流時不再繼續空耗後續額度
+          break;
+        }
+
+        if (end < sentences.length && !runController.signal.aborted) {
+          await pauseWithAbort(400);
+        }
+      }
+
+      // Pass 2：前文已翻出部分句子代表 Key 可用，針對剩餘漏段改用較小批次（8 句）補救一次
+      if (!runController.signal.aborted && !anyAuthError && translatedIndices.size > 0) {
+        const remainingIndices: number[] = [];
+        for (let i = 0; i < sentences.length; i++) {
+          if (!translatedIndices.has(i)) remainingIndices.push(i);
+        }
+        for (let pos = 0; pos < remainingIndices.length; pos += TRANSLATE_RETRY_BATCH_SIZE) {
+          if (runController.signal.aborted) return;
+          const subBatch = remainingIndices.slice(pos, pos + TRANSLATE_RETRY_BATCH_SIZE);
+          await pauseWithAbort(400);
+          if (runController.signal.aborted) return;
+          const recoveryOutcome = await runGeminiBatch(subBatch, false);
+          if (recoveryOutcome.aborted || runController.signal.aborted) return;
+          if (recoveryOutcome.rateLimited) anyRateLimit = true;
+          if (recoveryOutcome.parsed) {
+            for (const idx of recoveryOutcome.parsed.translations.keys()) {
+              translatedIndices.add(idx);
+            }
+          }
+        }
+      }
+
+      if (!runController.signal.aborted) {
+        showToast(
+          formatTranslationToast(translatedIndices.size, sentences.length, {
+            authError: anyAuthError,
+            rateLimited: anyRateLimit,
+          })
+        );
+      }
+    } finally {
+      activeTranslationIdsRef.current.delete(articleId);
+      if (translationControllersRef.current.get(articleId) === runController) {
+        translationControllersRef.current.delete(articleId);
+      }
     }
   };
 

@@ -2,9 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.tsx';
-
-let _geminiQueue: Promise<void> = Promise.resolve();
-let _lastGeminiCallAt = 0;
+import { createGeminiThrottledFetch } from './lib/geminiThrottle';
 
 function getStoredGeminiKey(): string {
   for (const k of ['hydrogen_gemini_key', 'gemini_api_key', 'geminiApiKey']) {
@@ -28,42 +26,18 @@ function saveStoredGeminiKey(apiKey: string) {
   localStorage.setItem('geminiApiKey', clean);
 }
 
-async function throttledGeminiFetch(
-  origFetch: typeof window.fetch,
-  input: RequestInfo | URL,
-  init?: RequestInit
-): Promise<Response> {
-  const runTask = async (): Promise<Response> => {
-    const minIntervalMs = 5000;
-    const waitMs = Math.max(0, minIntervalMs - (Date.now() - _lastGeminiCallAt));
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
-    }
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      _lastGeminiCallAt = Date.now();
-      const res = await origFetch(input, init);
-      if (res.status !== 429) {
-        return res;
-      }
-      await new Promise((r) => setTimeout(r, 15000 * (attempt + 1)));
-    }
-
-    _lastGeminiCallAt = Date.now();
-    return origFetch(input, init);
-  };
-
-  const resultPromise = _geminiQueue.then(runTask, runTask);
-  _geminiQueue = resultPromise.then(() => undefined, () => undefined);
-  return resultPromise;
-}
-
 const _origFetch = window.fetch.bind(window);
+const throttledGeminiFetch = createGeminiThrottledFetch({
+  origFetch: _origFetch,
+  minIntervalMs: 5000,
+  retryDelaysMs: [12000],
+});
+
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
   if (urlStr.includes('generativelanguage.googleapis.com')) {
-    return throttledGeminiFetch(_origFetch, input, init);
+    return throttledGeminiFetch(input, init);
   }
 
   // 雲端同步攔截：隨帳號自動雙向同步 Gemini API Key
