@@ -1,6 +1,8 @@
 import type { VocabItem } from '../data/mockData';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
+export const NEW_CORRECT_DAYS = 7;
+export const MAX_INTERVAL_DAYS = 180;
 export const SINGLE_WORD_REGEX = /^[a-zA-Z]+$/;
 
 export type VocabPracticeMode = 'user' | 'ngsl' | 'toeic' | 'mixed';
@@ -73,12 +75,12 @@ export function computeNextSrs(
   if (!prev?.isTested) {
     return {
       isTested: true,
-      intervalDays: 30,
-      nextReviewAt: nowMs + 30 * DAY_MS,
+      intervalDays: NEW_CORRECT_DAYS,
+      nextReviewAt: nowMs + NEW_CORRECT_DAYS * DAY_MS,
     };
   }
 
-  const nextDays = Math.max(1, prev.intervalDays || 1) * 2;
+  const nextDays = Math.min(MAX_INTERVAL_DAYS, Math.max(1, prev.intervalDays || 1) * 2);
   return {
     isTested: true,
     intervalDays: nextDays,
