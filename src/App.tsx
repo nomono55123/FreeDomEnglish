@@ -27,6 +27,7 @@ import {
   scopedStorageKey,
   cleanPendingVocabMeaning,
 } from './lib/accountStorage';
+import { resolveResumePosition } from './lib/resumePosition';
 import {
   buildPdfFilename,
   buildPdfBodyHtml,
@@ -357,12 +358,21 @@ const loadScopedAccountData = (session: AuthSession | null) => {
   };
 };
 
+// 上次閱讀位置只存本機，不進 /api/sync
+const readResumePosition = (scope: string, articles: Article[]) =>
+  resolveResumePosition(
+    safeJsonParse<unknown>(localStorage.getItem(scopedStorageKey(scope, 'last_position')), null),
+    articles
+  );
+
 export default function App() {
   const [bootstrap] = useState(() => {
     const session = readStoredAuthSession();
+    const data = loadScopedAccountData(session);
     return {
       session,
-      data: loadScopedAccountData(session),
+      data,
+      resume: readResumePosition(accountScope(session), data.articles),
     };
   });
   const initialData = bootstrap.data;
@@ -382,9 +392,11 @@ export default function App() {
   const [authErrorMsg, setAuthErrorMsg] = useState('');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<TabType>('player');
-  const [currentArticleId, setCurrentArticleId] = useState<string>(initialData.articles[0]?.id || 'art-1');
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<TabType>('library');
+  const [currentArticleId, setCurrentArticleId] = useState<string>(
+    bootstrap.resume?.articleId || initialData.articles[0]?.id || 'art-1'
+  );
+  const [currentIndex, setCurrentIndex] = useState<number>(bootstrap.resume?.index ?? 0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('bilingual');
@@ -454,6 +466,7 @@ export default function App() {
     bootstrap.session && !bootstrap.session.isGuest ? bootstrap.session.username : null
   );
   const skipInitialPullForUserRef = useRef<string | null>(null);
+  const hasResumedRef = useRef(bootstrap.resume !== null);
 
   const currentScope = accountScope(authSession);
   const currentArticle = articles.find((a) => a.id === currentArticleId) || articles[0] || INITIAL_ARTICLES[0];
@@ -477,8 +490,10 @@ export default function App() {
     setQueueIds(data.queueIds);
     setFetchedHistory(data.fetchedHistory);
     setQuizAnswers(data.quizAnswers);
-    setCurrentArticleId(data.articles[0]?.id || 'art-1');
-    setCurrentIndex(0);
+    const resume = readResumePosition(scope, data.articles);
+    hasResumedRef.current = resume !== null;
+    setCurrentArticleId(resume?.articleId || data.articles[0]?.id || 'art-1');
+    setCurrentIndex(resume?.index ?? 0);
 
     if (persistToStorage && scope !== '__anon__') {
       try {
@@ -742,7 +757,7 @@ export default function App() {
           }
           const { kept } = pruneExpiredUnstarredArticles(Array.from(mergedMap.values()));
           const mergedList = sortArticles(kept, 'newest');
-          if (currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
+          if (!hasResumedRef.current && currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
             setCurrentArticleId(mergedList[0].id);
           }
           if (pushBackIfNeeded && mergedList.length > serverData.articles.length) {
@@ -846,8 +861,12 @@ export default function App() {
     };
   }, [authSession?.username, geminiKey]);
 
+  // 只在「切換進」書庫時拉取；開機那次已由登入拉取負責。比對前一個分頁，StrictMode 重跑 effect 也不會誤觸
+  const prevTabRef = useRef<TabType>(activeTab);
   useEffect(() => {
-    if (activeTab === 'library') {
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = activeTab;
+    if (activeTab === 'library' && prevTab !== 'library') {
       pullAndMergeFromServer(false);
     }
   }, [activeTab]);
@@ -871,7 +890,7 @@ export default function App() {
 
   useEffect(() => {
     activeSentenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [currentIndex, currentArticleId]);
+  }, [currentIndex, currentArticleId, activeTab]);
 
   const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
     const controller = new AbortController();
@@ -891,6 +910,16 @@ export default function App() {
     if (!authSession || loadedScopeRef.current !== currentScope) return;
     try { localStorage.setItem(scopedStorageKey(currentScope, 'queue'), JSON.stringify(queueIds)); } catch {}
   }, [queueIds, authSession, currentScope]);
+
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try {
+      localStorage.setItem(
+        scopedStorageKey(currentScope, 'last_position'),
+        JSON.stringify({ articleId: currentArticleId, index: currentIndex })
+      );
+    } catch {}
+  }, [currentArticleId, currentIndex, authSession, currentScope]);
 
   useEffect(() => {
     try { localStorage.setItem('hydrogen_auto_next', autoNextArticle ? '1' : '0'); } catch {}
@@ -3362,6 +3391,19 @@ ${chunkEn}`;
         {/* 視圖 2：獨立文章書庫分頁（支援難度與興趣主題雙軸篩選） */}
         {activeTab === 'library' && (
           <div className="flex-1 overflow-y-auto p-6 max-w-3xl w-full mx-auto space-y-4">
+            {articles.some((a) => a.id === currentArticleId) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('player')}
+                className="w-full flex items-center gap-1 whitespace-nowrap text-left bg-zinc-900/90 hover:bg-zinc-800/80 border border-amber-400/50 rounded-2xl px-4 py-3 text-sm cursor-pointer transition"
+              >
+                <span className="shrink-0 font-semibold text-amber-300">繼續閱讀：</span>
+                <span className="truncate text-zinc-200">{currentArticle.title}</span>
+                <span className="shrink-0 text-zinc-400">
+                  · 第 {currentIndex + 1}／{currentArticle.sentences.length} 句
+                </span>
+              </button>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
               <div className="flex flex-wrap items-center gap-3 sm:gap-5 w-full">
                 <button
@@ -3759,7 +3801,7 @@ ${chunkEn}`;
       {/* 手機版底部四分頁導覽列 */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
         {[
-          { id: 'player', label: '首頁', icon: Home },
+          { id: 'player', label: '播放', icon: Home },
           { id: 'library', label: '書庫', icon: BookOpen },
           { id: 'vocab', label: '生字', icon: Tag },
           { id: 'notes', label: '筆記', icon: FileText },
