@@ -292,6 +292,10 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     if (sessionPhase !== 'active' || !currentQuestion) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // 焦點在其他可輸入元素（設定面板等）時，按鍵歸該元素
+      const target = e.target as HTMLElement;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
+
       if (questionPhase === 'answered') {
         if (e.key === 'Enter' || e.code === 'Space') {
           e.preventDefault();
