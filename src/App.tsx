@@ -4092,7 +4092,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                             : '尚未測驗'}
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-500">{v.phonetic}</p>
+                      <p className="text-xs text-zinc-500 [overflow-wrap:anywhere]">{v.phonetic}</p>
                       <p className="text-sm text-amber-200 font-medium break-words">{v.meaning}</p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
