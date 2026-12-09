@@ -55,6 +55,7 @@ import {
   VOICE_STORAGE_KEY_EN,
   VOICE_STORAGE_KEY_ZH,
   getCuratedVoiceOptions,
+  inspectDeviceVoices,
   normalizeVoicePreference,
   resolveVoicePreference,
 } from './lib/speechVoice';
@@ -3522,6 +3523,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               const zhOptions = getCuratedVoiceOptions(availableVoices, 'zh-TW');
               const enInstalledCount = enOptions.filter((o) => o.installed).length;
               const zhInstalledCount = zhOptions.filter((o) => o.installed).length;
+              const inspectedVoices = inspectDeviceVoices(availableVoices);
               const enSelectValue = normalizeVoicePreference(
                 'en-US',
                 preferredEnVoice,
@@ -3542,10 +3544,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <div className="pt-2 border-t border-zinc-800 space-y-2.5">
                   <div>
                     <div className="text-xs font-medium text-zinc-200">
-                      朗讀語音選擇（精選高音質 · 依本機裝置儲存）
+                      朗讀語音選擇（高音質優先 · 依本機裝置儲存）
                     </div>
                     <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                      已自動過濾搞怪與機器人語音，每種腔調各選用本機最高音質人聲；若需吃 iPhone「輔助使用」系統語音請選「跟隨系統預設」。
+                      順位：高音質 &gt; 增強音質 &gt; 一般音質（已過濾搞怪與機械音）。若已下載高音質卻仍顯示一般音質，請滑掉瀏覽器重開或改選「跟隨系統預設」。
                     </div>
                   </div>
 
@@ -3628,6 +3630,54 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       </button>
                     </div>
                   </div>
+
+                  <details
+                    onToggle={(e) => {
+                      if (e.currentTarget.open) refreshDeviceVoices();
+                    }}
+                    className="pt-1 text-[11px] text-zinc-400"
+                  >
+                    <summary className="cursor-pointer select-none text-zinc-400 hover:text-zinc-200 transition">
+                      查看本機偵測到的語音與安裝路徑（{inspectedVoices.length} 個）
+                    </summary>
+                    <div className="mt-2 p-2.5 rounded-lg bg-zinc-950/80 border border-zinc-800 space-y-2">
+                      <div className="text-[11px] text-zinc-500 leading-relaxed">
+                        iPhone 安裝：設定 → 輔助使用 → 語音內容 → 聲音 → 優先下載「高音質」或「增強音質」（推薦美式 Ava／Zoe／Evan、英式 Serena／Jamie、中文 美佳）。Safari 有時需重開才會放行新下載的高音質給網頁。
+                      </div>
+                      {inspectedVoices.length === 0 ? (
+                        <div className="text-zinc-500">
+                          尚未偵測到語音清單，可先點上方「試聽」或重新開啟瀏覽器。
+                        </div>
+                      ) : (
+                        <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                          {inspectedVoices.map((v, idx) => (
+                            <div
+                              key={`${v.voiceURI || v.name}-${idx}`}
+                              className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-zinc-800/60 last:border-b-0"
+                            >
+                              <div className="min-w-0 truncate text-zinc-300">
+                                <span>{v.name}</span>{' '}
+                                <span className="text-zinc-500">({v.lang})</span>
+                              </div>
+                              <span
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
+                                  v.filteredOut
+                                    ? 'bg-zinc-800 text-zinc-500'
+                                    : v.qualityTier === 'premium'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : v.qualityTier === 'enhanced'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-zinc-800 text-zinc-400'
+                                }`}
+                              >
+                                {v.filterReason || v.qualityLabel}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </details>
                 </div>
               );
             })()}

@@ -10,6 +10,7 @@ export type SpeechLang = 'en-US' | 'zh-TW';
 export type EnVoiceRoleId = 'en_us_female' | 'en_us_male' | 'en_gb_female' | 'en_gb_male';
 export type ZhVoiceRoleId = 'zh_tw_female' | 'zh_tw_male';
 export type VoiceRoleId = EnVoiceRoleId | ZhVoiceRoleId;
+export type VoiceQualityTier = 'premium' | 'enhanced' | 'standard';
 
 export interface SpeechVoiceLike {
   name: string;
@@ -23,26 +24,40 @@ export interface CuratedVoiceRoleMeta<T extends VoiceRoleId = VoiceRoleId> {
   id: T;
   label: string;
   lang: SpeechLang;
+  recommendedHint: string;
 }
 
 export interface CuratedVoiceOption<T extends SpeechVoiceLike = SpeechVoiceLike> {
   id: VoiceRoleId;
   label: string;
+  recommendedHint: string;
+  qualityTier: VoiceQualityTier | null;
+  qualityLabel: string | null;
   installed: boolean;
   voice: T | undefined;
   optionText: string;
 }
 
+export interface InspectedVoiceItem {
+  name: string;
+  lang: string;
+  voiceURI: string;
+  qualityTier: VoiceQualityTier;
+  qualityLabel: string;
+  filteredOut: boolean;
+  filterReason?: string;
+}
+
 export const CURATED_EN_ROLES: readonly CuratedVoiceRoleMeta<EnVoiceRoleId>[] = [
-  { id: 'en_us_female', label: '🇺🇸 美式女聲', lang: 'en-US' },
-  { id: 'en_us_male', label: '🇺🇸 美式男聲', lang: 'en-US' },
-  { id: 'en_gb_female', label: '🇬🇧 英式女聲', lang: 'en-US' },
-  { id: 'en_gb_male', label: '🇬🇧 英式男聲', lang: 'en-US' },
+  { id: 'en_us_female', label: '🇺🇸 美式女聲', lang: 'en-US', recommendedHint: 'Ava / Zoe' },
+  { id: 'en_us_male', label: '🇺🇸 美式男聲', lang: 'en-US', recommendedHint: 'Evan / Nathan' },
+  { id: 'en_gb_female', label: '🇬🇧 英式女聲', lang: 'en-US', recommendedHint: 'Serena / Kate' },
+  { id: 'en_gb_male', label: '🇬🇧 英式男聲', lang: 'en-US', recommendedHint: 'Jamie / Daniel' },
 ];
 
 export const CURATED_ZH_ROLES: readonly CuratedVoiceRoleMeta<ZhVoiceRoleId>[] = [
-  { id: 'zh_tw_female', label: '🇹🇼 中文女聲', lang: 'zh-TW' },
-  { id: 'zh_tw_male', label: '🇹🇼 中文男聲', lang: 'zh-TW' },
+  { id: 'zh_tw_female', label: '🇹🇼 中文女聲', lang: 'zh-TW', recommendedHint: '美佳' },
+  { id: 'zh_tw_male', label: '🇹🇼 中文男聲', lang: 'zh-TW', recommendedHint: '雲哲 / 志偉' },
 ];
 
 const normalizeLang = (lang: string): string => (lang || '').replace(/_/g, '-').trim();
@@ -88,14 +103,14 @@ export function isNoveltyOrLowQualityVoice(voice: Pick<SpeechVoiceLike, 'name' |
   }
   const cleanName = (voice.name || '')
     .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[(（][^）)]*[)）]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (NOVELTY_OR_ELOQUENCE_WORDS.has(cleanName)) {
     return true;
   }
   for (const word of NOVELTY_OR_ELOQUENCE_WORDS) {
-    if (word.includes(' ')) {
+    if (word.includes(' ') || /[^ -~]/.test(word)) {
       if (cleanName.includes(word)) return true;
     } else if (new RegExp(`\\b${word}\\b`).test(cleanName)) {
       return true;
@@ -104,19 +119,63 @@ export function isNoveltyOrLowQualityVoice(voice: Pick<SpeechVoiceLike, 'name' |
   return false;
 }
 
-const scoreQuality = (voice: Pick<SpeechVoiceLike, 'name' | 'voiceURI'>): number => {
-  const name = voice.name || '';
-  const lowerName = name.toLowerCase();
+export function getVoiceQualityTier(
+  voice: Pick<SpeechVoiceLike, 'name' | 'voiceURI'>
+): VoiceQualityTier {
+  const lowerName = (voice.name || '').toLowerCase();
   const lowerUri = (voice.voiceURI || '').toLowerCase();
-  let bonus = 0;
 
-  if (lowerName.includes('premium') || lowerName.includes('natural')) bonus += 120;
-  else if (lowerName.includes('enhanced') || lowerUri.includes('.enhanced')) bonus += 90;
-  else if (lowerName.startsWith('google ')) bonus += 75;
-  else if (lowerName.startsWith('microsoft ')) bonus += 25;
+  if (
+    lowerUri.includes('.premium') ||
+    lowerName.includes('premium') ||
+    lowerName.includes('natural') ||
+    lowerName.includes('neural') ||
+    lowerName.includes('高音質')
+  ) {
+    return 'premium';
+  }
 
-  if (lowerName.includes('compact') || lowerUri.includes('.compact')) bonus -= 40;
-  return bonus;
+  if (
+    lowerUri.includes('.enhanced') ||
+    lowerUri.includes('siri') ||
+    /\bsiri\b/.test(lowerName) ||
+    lowerName.includes('enhanced') ||
+    lowerName.includes('增強') ||
+    lowerName.includes('進階') ||
+    lowerName.startsWith('google ')
+  ) {
+    return 'enhanced';
+  }
+
+  return 'standard';
+}
+
+export function getVoiceQualityLabel(tier: VoiceQualityTier): string {
+  if (tier === 'premium') return '高音質';
+  if (tier === 'enhanced') return '增強音質';
+  return '一般音質';
+}
+
+// 嚴格拉開音質層級權重：高音質 (+400) > 增強音質 (+250) > 一般 (0) > compact (-40) > super-compact (-80)
+// 確保只要同語系角色裝有更高音質，必定壓過較低音質（不受人名基礎分差異 40..100 干擾）
+const scoreQuality = (voice: Pick<SpeechVoiceLike, 'name' | 'voiceURI'>): number => {
+  const tier = getVoiceQualityTier(voice);
+  if (tier === 'premium') return 400;
+  if (tier === 'enhanced') return 250;
+
+  const lowerName = (voice.name || '').toLowerCase();
+  const lowerUri = (voice.voiceURI || '').toLowerCase();
+  if (lowerUri.includes('super-compact') || lowerName.includes('super-compact')) {
+    return -80;
+  }
+  if (
+    lowerName.includes('compact') ||
+    lowerUri.includes('.compact') ||
+    lowerUri.includes('-compact')
+  ) {
+    return -40;
+  }
+  return 0;
 };
 
 const matchNamedScore = (
@@ -124,7 +183,8 @@ const matchNamedScore = (
   rankedKeywords: readonly [string, number][]
 ): number | null => {
   for (const [kw, baseScore] of rankedKeywords) {
-    if (kw.includes(' ')) {
+    // 含空格或非 ASCII（例如中文人名 美佳／雲哲）避免受 \b 邊界限制失準
+    if (kw.includes(' ') || /[^ -~]/.test(kw)) {
       if (lowerName.includes(kw)) return baseScore;
     } else if (new RegExp(`\\b${kw}\\b`).test(lowerName)) {
       return baseScore;
@@ -142,10 +202,13 @@ const EN_US_FEMALE_KEYWORDS: readonly [string, number][] = [
   ['samantha', 86],
   ['google us english', 84],
   ['emma', 82],
+  ['joelle', 80],
   ['michelle', 80],
+  ['susan', 78],
   ['victoria', 76],
   ['nicky', 74],
   ['zira', 72],
+  ['vicki', 72],
   ['joanna', 70],
   ['salli', 68],
   ['ivy', 66],
@@ -212,6 +275,7 @@ const ZH_TW_FEMALE_KEYWORDS: readonly [string, number][] = [
   ['雅婷', 92],
   ['google 國語', 90],
   ['hanhan', 84],
+  ['女聲', 75],
   ['female', 70],
 ];
 
@@ -231,12 +295,15 @@ const ZH_TW_MALE_KEYWORDS: readonly [string, number][] = [
   ['zhiwei', 92],
   ['志偉', 92],
   ['li-wei', 90],
+  ['男聲', 75],
   ['male', 70],
 ];
 
 const ZH_MANDARIN_MALE_FALLBACK_KEYWORDS: readonly [string, number][] = [
   ['yunxi', 88],
   ['yunyang', 86],
+  ['limu', 82],
+  ['li-mu', 82],
   ['kangkang', 76],
 ];
 
@@ -349,15 +416,18 @@ export function resolveCuratedRoleVoice<T extends SpeechVoiceLike>(
   return bestVoice;
 }
 
-function summarizeVoiceShortName(name: string): string {
-  return (name || '')
+export function summarizeVoiceShortName(name: string): string {
+  const cleaned = (name || '')
     .replace(/^Microsoft\s+/i, '')
-    .replace(/\s+Online\s*\(Natural\)\s*-\s*.*$/i, ' Natural')
-    .replace(/\s*\(Natural\)\s*-\s*.*$/i, ' Natural')
-    .replace(/\s*-\s*English\s*\([^)]+\)$/i, '')
-    .replace(/\s*-\s*Chinese\s*\([^)]+\)$/i, '')
+    .replace(/\s*-\s*(?:English|Chinese)\s*[(（][^）)]+[)）]$/i, '')
+    .replace(/\s*Online\s*[(（]\s*Natural\s*[)）]/gi, '')
+    .replace(
+      /\s*[(（]\s*(?:Premium|Enhanced|Compact|Super[-\s]?Compact|Natural|Neural|高音質|增強音質|增強版|進階版|一般音質|一般)\s*[)）]/gi,
+      ''
+    )
     .replace(/\s+/g, ' ')
     .trim();
+  return cleaned || (name || '').trim();
 }
 
 export function getCuratedVoiceOptions<T extends SpeechVoiceLike>(
@@ -367,17 +437,70 @@ export function getCuratedVoiceOptions<T extends SpeechVoiceLike>(
   const metas = lang === 'en-US' ? CURATED_EN_ROLES : CURATED_ZH_ROLES;
   return metas.map((meta) => {
     const voice = resolveCuratedRoleVoice(voices, meta.id);
-    const shortName = voice ? summarizeVoiceShortName(voice.name) : '';
+    if (!voice) {
+      return {
+        id: meta.id,
+        label: meta.label,
+        recommendedHint: meta.recommendedHint,
+        qualityTier: null,
+        qualityLabel: null,
+        installed: false,
+        voice: undefined,
+        optionText: `${meta.label}（未安裝 · 建議裝 ${meta.recommendedHint}）`,
+      };
+    }
+
+    const shortName = summarizeVoiceShortName(voice.name);
+    const qualityTier = getVoiceQualityTier(voice);
+    const qualityLabel = getVoiceQualityLabel(qualityTier);
     return {
       id: meta.id,
       label: meta.label,
-      installed: Boolean(voice),
+      recommendedHint: meta.recommendedHint,
+      qualityTier,
+      qualityLabel,
+      installed: true,
       voice,
-      optionText: voice
-        ? `${meta.label}（${shortName}）`
-        : `${meta.label}（本機未安裝）`,
+      optionText: `${meta.label}（${shortName} · ${qualityLabel}）`,
     };
   });
+}
+
+export function inspectDeviceVoices<T extends SpeechVoiceLike>(
+  voices: readonly T[]
+): InspectedVoiceItem[] {
+  return voices
+    .filter((v) => /^(?:en|zh)(?:-|$)/i.test(normalizeLang(v.lang)))
+    .map((v) => {
+      const novelty = isNoveltyOrLowQualityVoice(v);
+      const cantonese = isCantoneseVoice(v);
+      const qualityTier = getVoiceQualityTier(v);
+      const filterReason = novelty
+        ? '已過濾（搞怪／機械音）'
+        : cantonese
+        ? '已排除（粵語）'
+        : undefined;
+      return {
+        item: {
+          name: (v.name || '').trim() || 'Unknown Voice',
+          lang: normalizeLang(v.lang) || v.lang,
+          voiceURI: v.voiceURI || '',
+          qualityTier,
+          qualityLabel: getVoiceQualityLabel(qualityTier),
+          filteredOut: novelty || cantonese,
+          filterReason,
+        } satisfies InspectedVoiceItem,
+        score: scoreQuality(v),
+      };
+    })
+    .sort((a, b) => {
+      if (a.item.filteredOut !== b.item.filteredOut) return a.item.filteredOut ? 1 : -1;
+      if (b.score !== a.score) return b.score - a.score;
+      const langCmp = a.item.lang.localeCompare(b.item.lang);
+      if (langCmp !== 0) return langCmp;
+      return a.item.name.localeCompare(b.item.name);
+    })
+    .map(({ item }) => item);
 }
 
 export function filterVoicesForLang<T extends SpeechVoiceLike>(
