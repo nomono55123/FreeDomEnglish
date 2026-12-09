@@ -49,14 +49,22 @@ import {
   type VocabPracticeMode,
 } from './lib/vocabSrs';
 import {
-  VOICE_PREF_AUTO,
+  DEFAULT_EN_VOICE_ROLE,
+  DEFAULT_ZH_VOICE_ROLE,
   VOICE_PREF_SYSTEM,
   VOICE_STORAGE_KEY_EN,
   VOICE_STORAGE_KEY_ZH,
-  filterVoicesForLang,
-  formatVoiceOptionLabel,
+  getCuratedVoiceOptions,
+  normalizeVoicePreference,
   resolveVoicePreference,
 } from './lib/speechVoice';
+import {
+  SPEECH_WARMUP_DELAY_MS,
+  cancelSpeechIfBusy,
+  computePreSpeakDelayMs,
+  ensureAudioChannelWarm,
+  primeAudioContextSync,
+} from './lib/speechWarmup';
 import {
   mergeArticles,
   mergeBuiltinListeningSrs,
@@ -437,11 +445,17 @@ export default function App() {
     initialData.builtinListeningSrs
   );
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
-  const [preferredEnVoice, setPreferredEnVoice] = useState<string>(
-    () => localStorage.getItem(VOICE_STORAGE_KEY_EN) || VOICE_PREF_AUTO
+  const [preferredEnVoice, setPreferredEnVoice] = useState<string>(() =>
+    normalizeVoicePreference(
+      'en-US',
+      localStorage.getItem(VOICE_STORAGE_KEY_EN) || DEFAULT_EN_VOICE_ROLE
+    )
   );
-  const [preferredZhVoice, setPreferredZhVoice] = useState<string>(
-    () => localStorage.getItem(VOICE_STORAGE_KEY_ZH) || VOICE_PREF_AUTO
+  const [preferredZhVoice, setPreferredZhVoice] = useState<string>(() =>
+    normalizeVoicePreference(
+      'zh-TW',
+      localStorage.getItem(VOICE_STORAGE_KEY_ZH) || DEFAULT_ZH_VOICE_ROLE
+    )
   );
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() => {
     try {
@@ -531,6 +545,8 @@ export default function App() {
   preferredZhVoiceRef.current = preferredZhVoice;
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const speechAttemptRef = useRef<number>(0);
+  const lastAudioActiveAtRef = useRef<number>(0);
   const articleSequenceRef = useRef<boolean>(false);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const isLookupOpenRef = useRef<boolean>(false);
@@ -1080,28 +1096,68 @@ export default function App() {
     rateOverride?: number
   ): Promise<void> => {
     return new Promise((resolve) => {
-      if (!text.trim() || playSessionRef.current !== sessionId) {
+      if (
+        !text.trim() ||
+        playSessionRef.current !== sessionId ||
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window)
+      ) {
         resolve();
         return;
       }
 
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang;
-      utterance.rate = rateOverride ?? speechRate;
+      const attemptId = ++speechAttemptRef.current;
+      const synth = window.speechSynthesis;
+      const didCancel = cancelSpeechIfBusy(synth);
+      const delayMs = computePreSpeakDelayMs({
+        lastActiveAt: lastAudioActiveAtRef.current,
+        nowMs: Date.now(),
+        didCancelBusySpeech: didCancel,
+      });
 
-      const voices = window.speechSynthesis.getVoices();
-      const voicePref =
-        lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
-      const preferred = resolveVoicePreference(voices, lang, voicePref);
-      if (preferred) {
-        utterance.voice = preferred;
-        if (preferred.lang) utterance.lang = preferred.lang;
+      const speakNow = () => {
+        if (
+          playSessionRef.current !== sessionId ||
+          speechAttemptRef.current !== attemptId
+        ) {
+          resolve();
+          return;
+        }
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = lang;
+        utterance.rate = rateOverride ?? speechRate;
+
+        const voices = synth.getVoices();
+        const voicePref =
+          lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
+        const preferred = resolveVoicePreference(voices, lang, voicePref);
+        if (preferred) {
+          utterance.voice = preferred;
+          if (preferred.lang) utterance.lang = preferred.lang;
+        }
+
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          lastAudioActiveAtRef.current = Date.now();
+          resolve();
+        };
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        lastAudioActiveAtRef.current = Date.now();
+        synth.speak(utterance);
+      };
+
+      if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
+        primeAudioContextSync();
+        void ensureAudioChannelWarm(delayMs).then(speakNow, speakNow);
+      } else if (delayMs > 0) {
+        window.setTimeout(speakNow, delayMs);
+      } else {
+        speakNow();
       }
-
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
-      window.speechSynthesis.speak(utterance);
     });
   };
 
@@ -1110,6 +1166,7 @@ export default function App() {
       showToast('此瀏覽器不支援語音朗讀');
       return;
     }
+    primeAudioContextSync();
     const freshVoices = window.speechSynthesis.getVoices();
     if (freshVoices.length > 0) {
       setAvailableVoices(freshVoices);
@@ -1140,7 +1197,7 @@ export default function App() {
       if (!wasArticlePlaying) return;
     }
 
-    window.speechSynthesis.cancel();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     const sessionId = ++playSessionRef.current;
     if (!isPlaying) return;
 
@@ -1188,7 +1245,7 @@ export default function App() {
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
-          try { window.speechSynthesis.cancel(); } catch {}
+          cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
           setCurrentIndex(0);
           pendingTitleAnnounceRef.current = nextId;
           setCurrentArticleId(nextId);
@@ -1206,7 +1263,7 @@ export default function App() {
     runSequence();
 
     return () => {
-      window.speechSynthesis.cancel();
+      cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
   }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
 
@@ -1222,9 +1279,9 @@ export default function App() {
       if (activeTabRef.current === 'practice') return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
       if (e.code === 'Space') {
         e.preventDefault();
+        primeAudioContextSync();
         setIsPlaying((p) => !p);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
@@ -1244,8 +1301,9 @@ export default function App() {
   }, [currentIndex, currentArticle, subtitleMode]);
 
   const triggerSmartPrev = () => {
+    primeAudioContextSync();
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
-    window.speechSynthesis.cancel();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
       setIsPlaying(false);
@@ -1260,6 +1318,7 @@ export default function App() {
   };
 
   const handlePrevPointerDown = () => {
+    primeAudioContextSync();
     longPressTriggeredRef.current = false;
     prevBtnTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
@@ -1565,9 +1624,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     wasPlayingBeforeLookupRef.current = false;
     isLookupOpenRef.current = false;
     ++playSessionRef.current;
-    try { window.speechSynthesis.cancel(); } catch {}
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     setSelectedWord(null);
     if (shouldResume) {
+      primeAudioContextSync();
       setIsPlaying(true);
     }
   };
@@ -2749,6 +2809,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               key={s.id}
               ref={isActive ? activeSentenceRef : null}
               onClick={() => {
+                primeAudioContextSync();
                 setCurrentIndex(idx);
                 setShadowingResult(null);
                 setIsPlaying(true);
@@ -3455,20 +3516,20 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             </div>
 
             {(() => {
-              const enVoices = filterVoicesForLang(availableVoices, 'en-US');
-              const zhVoices = filterVoicesForLang(availableVoices, 'zh-TW');
-              const hasEnCustom =
-                preferredEnVoice !== VOICE_PREF_AUTO &&
-                preferredEnVoice !== VOICE_PREF_SYSTEM &&
-                !enVoices.some(
-                  (v) => v.voiceURI === preferredEnVoice || v.name === preferredEnVoice
-                );
-              const hasZhCustom =
-                preferredZhVoice !== VOICE_PREF_AUTO &&
-                preferredZhVoice !== VOICE_PREF_SYSTEM &&
-                !zhVoices.some(
-                  (v) => v.voiceURI === preferredZhVoice || v.name === preferredZhVoice
-                );
+              const enOptions = getCuratedVoiceOptions(availableVoices, 'en-US');
+              const zhOptions = getCuratedVoiceOptions(availableVoices, 'zh-TW');
+              const enInstalledCount = enOptions.filter((o) => o.installed).length;
+              const zhInstalledCount = zhOptions.filter((o) => o.installed).length;
+              const enSelectValue = normalizeVoicePreference(
+                'en-US',
+                preferredEnVoice,
+                availableVoices
+              );
+              const zhSelectValue = normalizeVoicePreference(
+                'zh-TW',
+                preferredZhVoice,
+                availableVoices
+              );
               const refreshDeviceVoices = () => {
                 if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
                 const fresh = window.speechSynthesis.getVoices();
@@ -3479,10 +3540,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <div className="pt-2 border-t border-zinc-800 space-y-2.5">
                   <div>
                     <div className="text-xs font-medium text-zinc-200">
-                      朗讀語音選擇（依本機裝置儲存）
+                      朗讀語音選擇（精選高音質 · 依本機裝置儲存）
                     </div>
                     <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                      iPhone 在「設定 → 輔助使用 → 語音內容」更換聲音後若無反應，可在此指定系統已下載語音，或選「跟隨系統預設」。
+                      已自動過濾搞怪與機器人語音，每種腔調各選用本機最高音質人聲；若需吃 iPhone「輔助使用」系統語音請選「跟隨系統預設」。
                     </div>
                   </div>
 
@@ -3490,31 +3551,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span>英文語音</span>
                       <span className="text-zinc-500">
-                        {enVoices.length > 0 ? `${enVoices.length} 個可用` : '僅預設選項'}
+                        {availableVoices.length > 0
+                          ? `可用 ${enInstalledCount} / ${enOptions.length} 角色`
+                          : '偵測裝置語音中'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
                       <select
                         aria-label="英文朗讀語音"
-                        value={preferredEnVoice}
+                        value={enSelectValue}
                         onChange={(e) => setPreferredEnVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
                         className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        {enOptions.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.id}
+                            disabled={availableVoices.length > 0 && !opt.installed}
+                          >
+                            {opt.optionText}
+                          </option>
+                        ))}
                         <option value={VOICE_PREF_SYSTEM}>
                           跟隨系統預設（套用系統輔助使用聲音）
                         </option>
-                        {hasEnCustom && (
-                          <option value={preferredEnVoice}>
-                            已保存語音（{preferredEnVoice}）
-                          </option>
-                        )}
-                        {enVoices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {formatVoiceOptionLabel(v)}
-                          </option>
-                        ))}
                       </select>
                       <button
                         type="button"
@@ -3530,31 +3591,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span>中文語音</span>
                       <span className="text-zinc-500">
-                        {zhVoices.length > 0 ? `${zhVoices.length} 個可用` : '僅預設選項'}
+                        {availableVoices.length > 0
+                          ? `可用 ${zhInstalledCount} / ${zhOptions.length} 角色`
+                          : '偵測裝置語音中'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
                       <select
                         aria-label="中文朗讀語音"
-                        value={preferredZhVoice}
+                        value={zhSelectValue}
                         onChange={(e) => setPreferredZhVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
                         className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        {zhOptions.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.id}
+                            disabled={availableVoices.length > 0 && !opt.installed}
+                          >
+                            {opt.optionText}
+                          </option>
+                        ))}
                         <option value={VOICE_PREF_SYSTEM}>
                           跟隨系統預設（套用系統輔助使用聲音）
                         </option>
-                        {hasZhCustom && (
-                          <option value={preferredZhVoice}>
-                            已保存語音（{preferredZhVoice}）
-                          </option>
-                        )}
-                        {zhVoices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {formatVoiceOptionLabel(v)}
-                          </option>
-                        ))}
                       </select>
                       <button
                         type="button"
@@ -3765,6 +3826,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               {!(activeTab === 'practice' && practiceType === 'listening') && (
               <button
                 onClick={() => {
+                  if (!isPlaying) primeAudioContextSync();
                   setPocketMode(true);
                   if (!isPlaying) setIsPlaying(true);
                   showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
@@ -3973,7 +4035,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               </button>
 
               <button
-                onClick={() => setIsPlaying(!isPlaying)}
+                onClick={() => {
+                  if (!isPlaying) primeAudioContextSync();
+                  setIsPlaying(!isPlaying);
+                }}
                 className="flex-[1.3] py-3.5 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-base font-bold flex items-center justify-center gap-2 shadow-lg active:scale-95 transition"
               >
                 {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current" />}
@@ -4429,7 +4494,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 }
                 onStopSpeaking={() => {
                   ++playSessionRef.current;
-                  try { window.speechSynthesis.cancel(); } catch {}
+                  cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
                 }}
                 onSessionActiveChange={setIsPracticeSessionActive}
               />
@@ -4523,6 +4588,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <button
               onClick={(e) => {
                 e.stopPropagation();
+                if (!isPlaying) primeAudioContextSync();
                 setIsPlaying((p) => !p);
               }}
               className="px-6 py-2.5 rounded-full border border-zinc-900 text-zinc-800 text-xs active:bg-zinc-900"

@@ -14,6 +14,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { VocabItem } from '../data/mockData';
+import { cancelSpeechIfBusy } from '../lib/speechWarmup';
 import { getCachedBuiltinDecks, loadBuiltinDecksForMode } from '../lib/vocabDecks';
 import {
   DAY_MS,
@@ -94,7 +95,7 @@ interface AudioQuizProps {
 // 讓進行中的朗讀迴圈失效並停掉目前這一句
 const endSpeechSession = (sessionRef: RefObject<number>) => {
   ++sessionRef.current;
-  try { window.speechSynthesis.cancel(); } catch {}
+  cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
 };
 
 function getAudioTextForCandidate(c: Pick<QuizCandidate, 'word' | 'sentenceEn'>): {
@@ -322,7 +323,7 @@ export function AudioQuiz({
         : handsFreeEligibleItems.slice();
     if (round.length === 0) return;
     stopArticle();
-    try { window.speechSynthesis.cancel(); } catch {}
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     const sessionId = ++playSessionRef.current;
     const startIdx = resume ? Math.min(posRef.current, round.length - 1) : 0;
     setDeck(round);
