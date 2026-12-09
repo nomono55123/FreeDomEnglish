@@ -265,13 +265,33 @@ export function primeSpeechSynthesisSync(options?: {
   }
 }
 
+const extraChannelPrimers = new Set<() => void>();
+
 /**
- * 同步點擊雙重解鎖：同時解鎖 iOS Safari 的 Web AudioContext 與 Web SpeechSynthesis，
- * 避免後續 250ms 暖機完成後因為脫離點擊堆疊而被 Safari 靜音擋播。
+ * 註冊額外的手勢同步解鎖函式（例如共享 HTMLAudioElement 的靜音解鎖），
+ * 會在使用者點擊同步堆疊內與 AudioContext / SpeechSynthesis 一併觸發。
+ */
+export function registerAudioChannelPrimer(primer: () => void): () => void {
+  extraChannelPrimers.add(primer);
+  return () => {
+    extraChannelPrimers.delete(primer);
+  };
+}
+
+/**
+ * 同步點擊三重解鎖：同時解鎖 iOS Safari 的 AudioContext、SpeechSynthesis 與共享 HTMLAudioElement，
+ * 避免後續非同步等待（暖機或 /api/tts 回傳）後因為脫離點擊堆疊而被 Safari 靜音擋播。
  */
 export function primeSpeechChannelsSync(): void {
   primeAudioContextSync();
   primeSpeechSynthesisSync();
+  for (const primer of extraChannelPrimers) {
+    try {
+      primer();
+    } catch {
+      // 忽略部分瀏覽器解鎖例外
+    }
+  }
 }
 
 /**

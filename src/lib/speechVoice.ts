@@ -4,7 +4,10 @@ export const DEFAULT_EN_VOICE_ROLE = 'en_us_female';
 export const DEFAULT_ZH_VOICE_ROLE = 'zh_tw_female';
 export const VOICE_STORAGE_KEY_EN = 'hydrogen_voice_en_v1';
 export const VOICE_STORAGE_KEY_ZH = 'hydrogen_voice_zh_v1';
+export const VOICE_ENGINE_STORAGE_KEY = 'hydrogen_voice_engine_v1';
+export const DEFAULT_VOICE_ENGINE: VoiceEngineMode = 'ai';
 
+export type VoiceEngineMode = 'ai' | 'local';
 export type SpeechLang = 'en-US' | 'zh-TW';
 
 export type EnVoiceRoleId = 'en_us_female' | 'en_us_male' | 'en_gb_female' | 'en_gb_male';
@@ -38,6 +41,21 @@ export interface CuratedVoiceOption<T extends SpeechVoiceLike = SpeechVoiceLike>
   optionText: string;
 }
 
+export interface AiVoiceSpec {
+  roleId: VoiceRoleId;
+  shortName: string;
+  displayName: string;
+  xmlLang: 'en-US' | 'en-GB' | 'zh-TW';
+  appLang: SpeechLang;
+}
+
+export interface AiVoiceOption {
+  id: VoiceRoleId;
+  label: string;
+  spec: AiVoiceSpec;
+  optionText: string;
+}
+
 export interface InspectedVoiceItem {
   name: string;
   lang: string;
@@ -46,6 +64,55 @@ export interface InspectedVoiceItem {
   qualityLabel: string;
   filteredOut: boolean;
   filterReason?: string;
+}
+
+export const AI_NEURAL_VOICES: Readonly<Record<VoiceRoleId, AiVoiceSpec>> = {
+  en_us_female: {
+    roleId: 'en_us_female',
+    shortName: 'en-US-AvaMultilingualNeural',
+    displayName: 'Ava',
+    xmlLang: 'en-US',
+    appLang: 'en-US',
+  },
+  en_us_male: {
+    roleId: 'en_us_male',
+    shortName: 'en-US-AndrewMultilingualNeural',
+    displayName: 'Andrew',
+    xmlLang: 'en-US',
+    appLang: 'en-US',
+  },
+  en_gb_female: {
+    roleId: 'en_gb_female',
+    shortName: 'en-GB-SoniaNeural',
+    displayName: 'Sonia',
+    xmlLang: 'en-GB',
+    appLang: 'en-US',
+  },
+  en_gb_male: {
+    roleId: 'en_gb_male',
+    shortName: 'en-GB-RyanNeural',
+    displayName: 'Ryan',
+    xmlLang: 'en-GB',
+    appLang: 'en-US',
+  },
+  zh_tw_female: {
+    roleId: 'zh_tw_female',
+    shortName: 'zh-TW-HsiaoChenNeural',
+    displayName: '曉臻',
+    xmlLang: 'zh-TW',
+    appLang: 'zh-TW',
+  },
+  zh_tw_male: {
+    roleId: 'zh_tw_male',
+    shortName: 'zh-TW-YunJheNeural',
+    displayName: '雲哲',
+    xmlLang: 'zh-TW',
+    appLang: 'zh-TW',
+  },
+};
+
+export function normalizeVoiceEngineMode(raw: string | null | undefined): VoiceEngineMode {
+  return raw === 'local' ? 'local' : 'ai';
 }
 
 export const CURATED_EN_ROLES: readonly CuratedVoiceRoleMeta<EnVoiceRoleId>[] = [
@@ -557,7 +624,8 @@ const VALID_ZH_ROLE_IDS = new Set<string>(CURATED_ZH_ROLES.map((r) => r.id));
 export function normalizeVoicePreference(
   lang: SpeechLang,
   preference: string,
-  voices?: readonly SpeechVoiceLike[]
+  voices?: readonly SpeechVoiceLike[],
+  engineMode: VoiceEngineMode = 'local'
 ): string {
   const pref = (preference || '').trim();
   const validIds = lang === 'en-US' ? VALID_EN_ROLE_IDS : VALID_ZH_ROLE_IDS;
@@ -565,7 +633,7 @@ export function normalizeVoicePreference(
 
   if (pref === VOICE_PREF_SYSTEM) return VOICE_PREF_SYSTEM;
   if (!pref || pref === VOICE_PREF_AUTO) {
-    if (!voices || voices.length === 0) return fallbackDefault;
+    if (engineMode === 'ai' || !voices || voices.length === 0) return fallbackDefault;
     const options = getCuratedVoiceOptions(voices, lang);
     const defaultOpt = options.find((o) => o.id === fallbackDefault);
     if (defaultOpt?.installed) return fallbackDefault;
@@ -573,7 +641,7 @@ export function normalizeVoicePreference(
   }
 
   if (validIds.has(pref)) {
-    if (!voices || voices.length === 0) return pref;
+    if (engineMode === 'ai' || !voices || voices.length === 0) return pref;
     const options = getCuratedVoiceOptions(voices, lang);
     const matched = options.find((o) => o.id === pref);
     if (matched?.installed) return pref;
@@ -598,6 +666,7 @@ export function normalizeVoicePreference(
       }
       if (bestRole) return bestRole;
     }
+    if (engineMode === 'ai') return fallbackDefault;
     const options = getCuratedVoiceOptions(voices, lang);
     const defaultOpt = options.find((o) => o.id === fallbackDefault);
     if (defaultOpt?.installed) return fallbackDefault;
@@ -605,6 +674,35 @@ export function normalizeVoicePreference(
   }
 
   return fallbackDefault;
+}
+
+export function getAiVoiceOptions(lang: SpeechLang): AiVoiceOption[] {
+  const metas = lang === 'en-US' ? CURATED_EN_ROLES : CURATED_ZH_ROLES;
+  return metas.map((meta) => {
+    const spec = AI_NEURAL_VOICES[meta.id];
+    return {
+      id: meta.id,
+      label: meta.label,
+      spec,
+      optionText: `${meta.label}（${spec.displayName} · AI 高音質）`,
+    };
+  });
+}
+
+export function resolveAiVoiceForRole(
+  lang: SpeechLang,
+  preference: string
+): AiVoiceSpec | null {
+  const pref = (preference || '').trim();
+  if (pref === VOICE_PREF_SYSTEM) return null;
+
+  const validIds = lang === 'en-US' ? VALID_EN_ROLE_IDS : VALID_ZH_ROLE_IDS;
+  if (validIds.has(pref)) {
+    return AI_NEURAL_VOICES[pref as VoiceRoleId];
+  }
+  const defaultRole: VoiceRoleId =
+    lang === 'en-US' ? DEFAULT_EN_VOICE_ROLE : DEFAULT_ZH_VOICE_ROLE;
+  return AI_NEURAL_VOICES[defaultRole];
 }
 
 export function resolveVoicePreference<T extends SpeechVoiceLike>(

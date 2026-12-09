@@ -2,17 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_EN_VOICE_ROLE,
+  DEFAULT_VOICE_ENGINE,
   DEFAULT_ZH_VOICE_ROLE,
   VOICE_PREF_AUTO,
   VOICE_PREF_SYSTEM,
   filterVoicesForLang,
   formatVoiceOptionLabel,
+  getAiVoiceOptions,
   getCuratedVoiceOptions,
   getVoiceQualityTier,
   inspectDeviceVoices,
   isNoveltyOrLowQualityVoice,
+  normalizeVoiceEngineMode,
   normalizeVoicePreference,
   pickAutoPreferredVoice,
+  resolveAiVoiceForRole,
   resolveCuratedRoleVoice,
   resolveVoicePreference,
   summarizeVoiceShortName,
@@ -182,4 +186,43 @@ test('resolveVoicePreference & normalizeVoicePreference handle system, curated r
   assert.equal(pickAutoPreferredVoice(APPLE_RICH_VOICES, 'zh-TW')?.name, 'Meijia (Enhanced)');
   assert.equal(filterVoicesForLang(APPLE_RICH_VOICES, 'en-US').some((v) => v.name === 'Bells'), false);
   assert.equal(formatVoiceOptionLabel({ name: 'Daniel (Enhanced)', lang: 'en_GB' }), 'Daniel (Enhanced) (en-GB)');
+});
+
+test('AI Neural voice catalog provides all 6 US/UK/Mandarin roles regardless of local device voices', () => {
+  assert.equal(DEFAULT_VOICE_ENGINE, 'ai');
+  assert.equal(normalizeVoiceEngineMode(null), 'ai');
+  assert.equal(normalizeVoiceEngineMode('local'), 'local');
+
+  const enAi = getAiVoiceOptions('en-US');
+  assert.deepEqual(
+    enAi.map((o) => [o.id, o.spec.shortName, o.optionText]),
+    [
+      ['en_us_female', 'en-US-AvaMultilingualNeural', '🇺🇸 美式女聲（Ava · AI 高音質）'],
+      ['en_us_male', 'en-US-AndrewMultilingualNeural', '🇺🇸 美式男聲（Andrew · AI 高音質）'],
+      ['en_gb_female', 'en-GB-SoniaNeural', '🇬🇧 英式女聲（Sonia · AI 高音質）'],
+      ['en_gb_male', 'en-GB-RyanNeural', '🇬🇧 英式男聲（Ryan · AI 高音質）'],
+    ]
+  );
+
+  const zhAi = getAiVoiceOptions('zh-TW');
+  assert.deepEqual(
+    zhAi.map((o) => [o.id, o.spec.shortName, o.optionText]),
+    [
+      ['zh_tw_female', 'zh-TW-HsiaoChenNeural', '🇹🇼 中文女聲（曉臻 · AI 高音質）'],
+      ['zh_tw_male', 'zh-TW-YunJheNeural', '🇹🇼 中文男聲（雲哲 · AI 高音質）'],
+    ]
+  );
+
+  // Even when device only has compact Samantha, AI mode preserves selected en_us_male & en_gb_female
+  const sparseVoices: SpeechVoiceLike[] = [
+    { name: 'Samantha', lang: 'en-US', voiceURI: 'com.apple.voice.compact.en-US.Samantha' },
+  ];
+  assert.equal(normalizeVoicePreference('en-US', 'en_us_male', sparseVoices, 'ai'), 'en_us_male');
+  assert.equal(normalizeVoicePreference('en-US', 'en_gb_female', sparseVoices, 'ai'), 'en_gb_female');
+  assert.equal(normalizeVoicePreference('zh-TW', 'zh_tw_male', sparseVoices, 'ai'), 'zh_tw_male');
+
+  // Explicit 'system' opt-out disables AI voice and lets speechSynthesis use OS default
+  assert.equal(resolveAiVoiceForRole('en-US', VOICE_PREF_SYSTEM), null);
+  assert.equal(resolveAiVoiceForRole('en-US', 'en_gb_male')?.shortName, 'en-GB-RyanNeural');
+  assert.equal(resolveAiVoiceForRole('zh-TW', 'zh_tw_male')?.shortName, 'zh-TW-YunJheNeural');
 });

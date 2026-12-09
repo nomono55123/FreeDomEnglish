@@ -14,7 +14,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { VocabItem } from '../data/mockData';
-import { cancelSpeechIfBusy } from '../lib/speechWarmup';
+import { cancelSpeechIfBusy, primeSpeechChannelsSync } from '../lib/speechWarmup';
+import { stopSharedTtsAudio } from '../lib/ttsPlayer';
 import { getCachedBuiltinDecks, loadBuiltinDecksForMode } from '../lib/vocabDecks';
 import {
   DAY_MS,
@@ -83,6 +84,11 @@ interface AudioQuizProps {
     sessionId: number,
     rateOverride?: number
   ) => Promise<void>;
+  prefetchSpeech?: (
+    text: string,
+    lang: 'en-US' | 'zh-TW',
+    rateOverride?: number
+  ) => void;
   playSessionRef: RefObject<number>;
   showToast: (msg: string) => void;
   isPlaying: boolean;
@@ -95,6 +101,7 @@ interface AudioQuizProps {
 // 讓進行中的朗讀迴圈失效並停掉目前這一句
 const endSpeechSession = (sessionRef: RefObject<number>) => {
   ++sessionRef.current;
+  stopSharedTtsAudio();
   cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
 };
 
@@ -118,6 +125,7 @@ export function AudioQuiz({
   onRecordListeningAnswer,
   onSaveToUserVocab,
   speakText,
+  prefetchSpeech,
   playSessionRef,
   showToast,
   isPlaying,
@@ -322,7 +330,9 @@ export function AudioQuiz({
         ? deck
         : handsFreeEligibleItems.slice();
     if (round.length === 0) return;
+    primeSpeechChannelsSync();
     stopArticle();
+    stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     const sessionId = ++playSessionRef.current;
     const startIdx = resume ? Math.min(posRef.current, round.length - 1) : 0;
@@ -334,6 +344,9 @@ export function AudioQuiz({
       posRef.current = i;
       setIndex(i);
       const item = round[i];
+      if ((item.sentenceEn || '').trim()) {
+        prefetchSpeech?.(item.sentenceEn, 'en-US', FIXED_LISTENING_RATE);
+      }
       await speakText(item.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
       if (!(await quizWaitMs(600, sessionId))) return;
       if ((item.sentenceEn || '').trim()) {
@@ -377,6 +390,7 @@ export function AudioQuiz({
   // ====== 兩段式盲聽翻卡：進題與重播固定 0.75x 先念目標單字／片語 → 短停 → 英文原句（不播中文） ======
   const playCandidateSequence = useCallback(
     async (candidate: QuizCandidate) => {
+      primeSpeechChannelsSync();
       stopArticle();
       if (statusRef.current === 'playing') {
         resetQuiz();
@@ -385,6 +399,10 @@ export function AudioQuiz({
       const term = (candidate.word || '').trim();
       const sentence = (candidate.sentenceEn || '').trim();
       if (!term && !sentence) return;
+
+      if (sentence && sentence.toLowerCase() !== term.toLowerCase()) {
+        prefetchSpeech?.(sentence, 'en-US', FIXED_LISTENING_RATE);
+      }
 
       if (term) {
         await speakText(term, 'en-US', sessionId, FIXED_LISTENING_RATE);
@@ -399,11 +417,12 @@ export function AudioQuiz({
         await speakText(sentence, 'en-US', sessionId, FIXED_LISTENING_RATE);
       }
     },
-    [stopArticle, resetQuiz, playSessionRef, speakText]
+    [stopArticle, resetQuiz, playSessionRef, speakText, prefetchSpeech]
   );
 
   const playRevealAudio = useCallback(
     (candidate: QuizCandidate) => {
+      primeSpeechChannelsSync();
       stopArticle();
       if (statusRef.current === 'playing') {
         resetQuiz();
@@ -516,6 +535,10 @@ export function AudioQuiz({
         setManualReplaysUsed(0);
         // 按完直接切下一題並於點擊上下文內自動播音（iOS Safari 不會靜音擋掉）
         void playCandidateSequence(nextCard);
+        const queuedCard = nextDeck[nextIdx + 1];
+        if (queuedCard?.word) {
+          prefetchSpeech?.(queuedCard.word, 'en-US', FIXED_LISTENING_RATE);
+        }
       } else {
         endSpeechSession(playSessionRef);
         setCardStage('blind');
@@ -531,6 +554,7 @@ export function AudioQuiz({
       flashDeck,
       flashIdx,
       playCandidateSequence,
+      prefetchSpeech,
       playSessionRef,
     ]
   );
@@ -1225,6 +1249,7 @@ export function AudioQuiz({
                   <button
                     type="button"
                     onClick={() => {
+                      primeSpeechChannelsSync();
                       stopArticle();
                       const sessionId = ++playSessionRef.current;
                       speakText(currentCard.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
