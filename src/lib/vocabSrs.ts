@@ -4,6 +4,7 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NEW_CORRECT_DAYS = 7;
 export const MAX_INTERVAL_DAYS = 180;
 export const SINGLE_WORD_REGEX = /^[a-zA-Z]+$/;
+export const VOCAB_TERM_REGEX = /^[a-zA-Z]+(?:[\s'-][a-zA-Z]+)*$/;
 
 export type VocabPracticeMode = 'user' | 'ngsl' | 'toeic' | 'mixed';
 
@@ -12,6 +13,12 @@ export interface SrsRecord {
   intervalDays: number;
   nextReviewAt: number;
   srsUpdatedAt?: number;
+}
+
+export interface ListeningSrsRecord {
+  listening_stage: number;
+  listening_next_review_at: number;
+  listening_updated_at?: number;
 }
 
 export interface BuiltinVocabEntry {
@@ -41,6 +48,9 @@ export interface QuizCandidate {
   isTested: boolean;
   intervalDays: number;
   nextReviewAt: number;
+  listening_stage?: number;
+  listening_next_review_at?: number;
+  listening_updated_at?: number;
 }
 
 export interface ClozePrompt {
@@ -58,6 +68,69 @@ export interface QuizPoolStats {
   dueCount: number;
   scheduledFutureCount: number;
   earliestNextReviewAt: number | null;
+}
+
+export type SpellingSegment =
+  | { type: 'word'; chars: string[]; letterStartIndex: number }
+  | { type: 'separator'; char: string };
+
+export function normalizeVocabTermKey(raw: string): string {
+  return (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function cleanTypingTarget(expectedText: string): string {
+  return (expectedText || '').replace(/[^a-zA-Z]/g, '').toLowerCase();
+}
+
+export function buildSpellingSegments(expectedText: string): SpellingSegment[] {
+  const clean = (expectedText || '').trim().replace(/\s+/g, ' ');
+  const segments: SpellingSegment[] = [];
+  let currentChars: string[] = [];
+  let currentStart = 0;
+  let letterIdx = 0;
+
+  const flushWord = () => {
+    if (currentChars.length > 0) {
+      segments.push({
+        type: 'word',
+        chars: currentChars,
+        letterStartIndex: currentStart,
+      });
+      currentChars = [];
+    }
+  };
+
+  for (const ch of clean) {
+    if (/[a-zA-Z]/.test(ch)) {
+      if (currentChars.length === 0) currentStart = letterIdx;
+      currentChars.push(ch);
+      letterIdx++;
+    } else {
+      flushWord();
+      segments.push({ type: 'separator', char: ch });
+    }
+  }
+  flushWord();
+  return segments;
+}
+
+export function formatInlineBlankPreview(
+  expectedText: string,
+  typedLetters: string
+): string {
+  const segments = buildSpellingSegments(expectedText);
+  return segments
+    .map((seg) => {
+      if (seg.type === 'separator') return seg.char;
+      return seg.chars
+        .map((targetCh, idxInWord) => {
+          const typedCh = typedLetters[seg.letterStartIndex + idxInWord];
+          if (typedCh !== undefined) return typedCh;
+          return idxInWord === 0 ? targetCh : '_';
+        })
+        .join('');
+    })
+    .join('');
 }
 
 export function computeNextSrs(
@@ -92,6 +165,33 @@ export function computeNextSrs(
   };
 }
 
+export function listeningStageToDays(stage: number): number {
+  if (stage <= 0) return 1;
+  return Math.min(MAX_INTERVAL_DAYS, NEW_CORRECT_DAYS * 2 ** (stage - 1));
+}
+
+export function computeNextListeningSrs(
+  prevStage: number | undefined,
+  isKnown: boolean,
+  nowMs = Date.now()
+): ListeningSrsRecord {
+  if (!isKnown) {
+    return {
+      listening_stage: 0,
+      listening_next_review_at: nowMs + DAY_MS,
+      listening_updated_at: nowMs,
+    };
+  }
+
+  const nextStage = Math.max(0, Math.floor(prevStage || 0)) + 1;
+  const days = listeningStageToDays(nextStage);
+  return {
+    listening_stage: nextStage,
+    listening_next_review_at: nowMs + days * DAY_MS,
+    listening_updated_at: nowMs,
+  };
+}
+
 function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -104,12 +204,17 @@ function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
 }
 
 export function isEligibleQuizCandidate(c: Pick<QuizCandidate, 'word' | 'meaning' | 'sentenceEn'>): boolean {
-  const w = (c.word || '').trim();
+  const w = normalizeVocabTermKey(c.word);
   return (
-    SINGLE_WORD_REGEX.test(w) &&
+    VOCAB_TERM_REGEX.test(w) &&
     Boolean((c.meaning || '').trim()) &&
     Boolean((c.sentenceEn || '').trim())
   );
+}
+
+export function isEligibleListeningCandidate(c: Pick<QuizCandidate, 'word' | 'meaning'>): boolean {
+  const w = normalizeVocabTermKey(c.word);
+  return VOCAB_TERM_REGEX.test(w) && Boolean((c.meaning || '').trim());
 }
 
 export function getQuizPoolStats(candidates: QuizCandidate[], nowMs = Date.now()): QuizPoolStats {
@@ -128,6 +233,42 @@ export function getQuizPoolStats(candidates: QuizCandidate[], nowMs = Date.now()
       scheduledFutureCount += 1;
       if (earliestNextReviewAt === null || c.nextReviewAt < earliestNextReviewAt) {
         earliestNextReviewAt = c.nextReviewAt;
+      }
+    }
+  }
+
+  return {
+    totalEligible: eligible.length,
+    freshCount,
+    dueCount,
+    scheduledFutureCount,
+    earliestNextReviewAt,
+  };
+}
+
+function isListeningTested(c: Pick<QuizCandidate, 'listening_stage' | 'listening_next_review_at'>): boolean {
+  return typeof c.listening_stage === 'number' || (c.listening_next_review_at || 0) > 0;
+}
+
+export function getListeningPoolStats(candidates: QuizCandidate[], nowMs = Date.now()): QuizPoolStats {
+  const eligible = candidates.filter(isEligibleListeningCandidate);
+  let freshCount = 0;
+  let dueCount = 0;
+  let scheduledFutureCount = 0;
+  let earliestNextReviewAt: number | null = null;
+
+  for (const c of eligible) {
+    if (!isListeningTested(c)) {
+      freshCount += 1;
+    } else {
+      const dueAt = c.listening_next_review_at || 0;
+      if (dueAt <= nowMs) {
+        dueCount += 1;
+      } else {
+        scheduledFutureCount += 1;
+        if (earliestNextReviewAt === null || dueAt < earliestNextReviewAt) {
+          earliestNextReviewAt = dueAt;
+        }
       }
     }
   }
@@ -185,7 +326,73 @@ export function selectSrsQuizDeck(
   return shuffleWithRng(selected, rng);
 }
 
+export function selectListeningQuizDeck(
+  candidates: QuizCandidate[],
+  count: number,
+  nowMs = Date.now(),
+  rng: () => number = Math.random,
+  includeScheduledFuture = false
+): QuizCandidate[] {
+  const n = Math.max(0, Math.floor(count));
+  if (n === 0) return [];
+
+  const eligible = candidates.filter(isEligibleListeningCandidate);
+  const duePool = eligible
+    .filter((c) => isListeningTested(c) && (c.listening_next_review_at || 0) <= nowMs)
+    .sort((a, b) => (a.listening_next_review_at || 0) - (b.listening_next_review_at || 0));
+  const freshPool = shuffleWithRng(
+    eligible.filter((c) => !isListeningTested(c)),
+    rng
+  );
+
+  const targetReview = Math.round(n * 0.6);
+  const targetNew = n - targetReview;
+
+  const pickedReview = duePool.slice(0, targetReview);
+  const pickedNew = freshPool.slice(0, targetNew);
+  const selected: QuizCandidate[] = [...pickedReview, ...pickedNew];
+
+  if (selected.length < n) {
+    const remainingFresh = freshPool.slice(pickedNew.length, pickedNew.length + (n - selected.length));
+    selected.push(...remainingFresh);
+  }
+
+  if (selected.length < n) {
+    const remainingDue = duePool.slice(pickedReview.length, pickedReview.length + (n - selected.length));
+    selected.push(...remainingDue);
+  }
+
+  if (includeScheduledFuture && selected.length < n) {
+    const futurePool = eligible
+      .filter((c) => isListeningTested(c) && (c.listening_next_review_at || 0) > nowMs)
+      .sort((a, b) => (a.listening_next_review_at || 0) - (b.listening_next_review_at || 0));
+    selected.push(...futurePool.slice(0, n - selected.length));
+  }
+
+  return shuffleWithRng(selected, rng);
+}
+
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const COMMON_IRREGULAR_FORMS: Record<string, string[]> = {
+  be: ['am', 'is', 'are', 'was', 'were', 'been', 'being'],
+  break: ['breaks', 'broke', 'broken', 'breaking'],
+  bring: ['brings', 'brought', 'bringing'],
+  come: ['comes', 'came', 'coming'],
+  do: ['does', 'did', 'done', 'doing'],
+  fall: ['falls', 'fell', 'fallen', 'falling'],
+  find: ['finds', 'found', 'finding'],
+  get: ['gets', 'got', 'gotten', 'getting'],
+  give: ['gives', 'gave', 'given', 'giving'],
+  go: ['goes', 'went', 'gone', 'going'],
+  hold: ['holds', 'held', 'holding'],
+  keep: ['keeps', 'kept', 'keeping'],
+  make: ['makes', 'made', 'making'],
+  put: ['puts', 'putting'],
+  run: ['runs', 'ran', 'running'],
+  set: ['sets', 'setting'],
+  take: ['takes', 'took', 'taken', 'taking'],
+};
 
 function buildFallbackForms(baseLower: string): string[] {
   const forms = new Set<string>([
@@ -198,6 +405,9 @@ function buildFallbackForms(baseLower: string): string[] {
     `${baseLower}er`,
     `${baseLower}est`,
   ]);
+  for (const irr of COMMON_IRREGULAR_FORMS[baseLower] || []) {
+    forms.add(irr);
+  }
   if (baseLower.endsWith('y') && baseLower.length > 2) {
     const stem = baseLower.slice(0, -1);
     forms.add(`${stem}ies`);
@@ -212,18 +422,75 @@ function buildFallbackForms(baseLower: string): string[] {
 }
 
 /**
- * 解析例句挖空位置與詞態變化：
- * - 先找原形；若無原形再找 wordForms 或常見詞尾變化形
- * - 若句子出現規則字尾（如 killed vs kill），挖空保留字尾 (____ed) 並讓目標維持原形
- * - 若為不規則或變幹詞形（如 carried vs carry / went vs go），直接以原句出現詞形為拼字目標並附原形提示
+ * 解析例句挖空位置與詞態變化（支援單字與多字片語）：
+ * - 先找原形；若無原形再找 wordForms 或常見詞尾／動詞片語首詞變化形
+ * - 若單字出現規則字尾（如 killed vs kill），挖空保留字尾 (____ed) 並讓目標維持原形
+ * - 若為不規則／片語詞態變化（如 carried vs carry / looked up vs look up），以句中詞形作答並附原形提示
  */
 export function resolveClozePrompt(
   word: string,
   sentenceEn: string,
   wordForms: string[] = []
 ): ClozePrompt {
-  const baseLower = word.trim().toLowerCase();
+  const baseLower = normalizeVocabTermKey(word);
   const sentence = sentenceEn || '';
+  const isPhraseOrCompound = /[\s'-]/.test(baseLower);
+
+  if (isPhraseOrCompound) {
+    const parts = baseLower.split(/\s+/).filter(Boolean);
+    const joinPattern = (tokens: string[]) =>
+      tokens.map((t) => t.split('-').map(escapeRegExp).join('[-\\s]+')).join('\\s+');
+
+    let matchObj = sentence.match(new RegExp(`\\b(${joinPattern(parts)})\\b`, 'i'));
+    if (!matchObj && parts.length >= 2) {
+      const firstHead = parts[0];
+      const tailTokens = parts.slice(1);
+      const headVariants = Array.from(
+        new Set([
+          ...buildFallbackForms(firstHead),
+          ...wordForms
+            .map((f) => normalizeVocabTermKey(f))
+            .filter(Boolean),
+        ])
+      ).sort((a, b) => b.length - a.length);
+
+      for (const variant of headVariants) {
+        const candidateTokens = variant.includes(' ')
+          ? variant.split(/\s+/)
+          : [variant, ...tailTokens];
+        const re = new RegExp(`\\b(${joinPattern(candidateTokens)})\\b`, 'i');
+        const m = sentence.match(re);
+        if (m) {
+          matchObj = m;
+          break;
+        }
+      }
+    }
+
+    if (!matchObj || matchObj.index === undefined) {
+      return {
+        sentenceBefore: sentence,
+        sentenceAfter: '',
+        matchedInSentence: null,
+        preservedSuffix: '',
+        expectedWord: baseLower,
+      };
+    }
+
+    const matched = matchObj[0];
+    const idx = matchObj.index;
+    const matchedNormalized = normalizeVocabTermKey(matched);
+    const isExact = matchedNormalized === baseLower;
+
+    return {
+      sentenceBefore: sentence.slice(0, idx),
+      sentenceAfter: sentence.slice(idx + matched.length),
+      matchedInSentence: matched,
+      preservedSuffix: '',
+      expectedWord: matchedNormalized,
+      ...(isExact ? {} : { baseWordHint: baseLower }),
+    };
+  }
 
   const exactRegex = new RegExp(`\\b(${escapeRegExp(baseLower)})\\b`, 'i');
   const exactMatch = sentence.match(exactRegex);
@@ -296,14 +563,26 @@ export function mergeVocabCandidates(
   userVocab: VocabItem[],
   builtinNgsl: BuiltinVocabEntry[],
   builtinToeic: BuiltinVocabEntry[],
-  builtinSrs: Record<string, SrsRecord>
+  builtinSrs: Record<string, SrsRecord>,
+  builtinListeningSrs: Record<string, ListeningSrsRecord> = {}
 ): QuizCandidate[] {
   const byKey = new Map<string, QuizCandidate>();
 
   const addUser = () => {
     for (const item of userVocab) {
-      const key = item.word.trim().toLowerCase();
-      if (!SINGLE_WORD_REGEX.test(key)) continue;
+      const key = normalizeVocabTermKey(item.word);
+      if (!VOCAB_TERM_REGEX.test(key)) continue;
+      const ls = builtinListeningSrs[key];
+      const hasItemListening =
+        typeof item.listening_stage === 'number' || (item.listening_next_review_at || 0) > 0;
+      const listeningStage = hasItemListening ? item.listening_stage : ls?.listening_stage;
+      const listeningNext = hasItemListening
+        ? item.listening_next_review_at
+        : ls?.listening_next_review_at;
+      const listeningUpdated = hasItemListening
+        ? item.listening_updated_at
+        : ls?.listening_updated_at;
+
       byKey.set(key, {
         key,
         word: key,
@@ -317,14 +596,17 @@ export function mergeVocabCandidates(
         isTested: Boolean(item.isTested),
         intervalDays: item.intervalDays || 0,
         nextReviewAt: item.nextReviewAt || 0,
+        ...(listeningStage !== undefined ? { listening_stage: listeningStage } : {}),
+        ...(listeningNext !== undefined ? { listening_next_review_at: listeningNext } : {}),
+        ...(listeningUpdated !== undefined ? { listening_updated_at: listeningUpdated } : {}),
       });
     }
   };
 
   const addBuiltinList = (list: BuiltinVocabEntry[]) => {
     for (const entry of list) {
-      const key = entry.word.trim().toLowerCase();
-      if (!SINGLE_WORD_REGEX.test(key)) continue;
+      const key = normalizeVocabTermKey(entry.word);
+      if (!VOCAB_TERM_REGEX.test(key)) continue;
       if (byKey.has(key)) {
         const existing = byKey.get(key)!;
         const mergedTags = Array.from(new Set([...existing.tags, ...entry.tags]));
@@ -338,6 +620,7 @@ export function mergeVocabCandidates(
         continue;
       }
       const srs = builtinSrs[key];
+      const ls = builtinListeningSrs[key];
       byKey.set(key, {
         key,
         word: key,
@@ -352,6 +635,13 @@ export function mergeVocabCandidates(
         isTested: Boolean(srs?.isTested),
         intervalDays: srs?.intervalDays || 0,
         nextReviewAt: srs?.nextReviewAt || 0,
+        ...(ls?.listening_stage !== undefined ? { listening_stage: ls.listening_stage } : {}),
+        ...(ls?.listening_next_review_at !== undefined
+          ? { listening_next_review_at: ls.listening_next_review_at }
+          : {}),
+        ...(ls?.listening_updated_at !== undefined
+          ? { listening_updated_at: ls.listening_updated_at }
+          : {}),
       });
     }
   };
@@ -372,6 +662,10 @@ export function mergeVocabCandidates(
 }
 
 type SrsComparable = Pick<VocabItem, 'isTested' | 'nextReviewAt' | 'srsUpdatedAt'>;
+type ListeningSrsComparable = Pick<
+  VocabItem,
+  'listening_stage' | 'listening_next_review_at' | 'listening_updated_at'
+>;
 
 /** 同一個字兩筆排程取捨：以最後作答為準；沒有作答時間的舊資料沿用比 nextReviewAt 的規則。 */
 export function preferIncomingSrs(existing: SrsComparable, incoming: SrsComparable): boolean {
@@ -385,6 +679,27 @@ export function preferIncomingSrs(existing: SrsComparable, incoming: SrsComparab
   );
 }
 
+/** 聽力排程兩筆比較：依最後作答時間為準，與拼字排程完全獨立。 */
+export function preferIncomingListeningSrs(
+  existing: ListeningSrsComparable,
+  incoming: ListeningSrsComparable
+): boolean {
+  const a = existing.listening_updated_at;
+  const b = incoming.listening_updated_at;
+  if (a !== undefined && b !== undefined) return b > a;
+  if (a !== undefined || b !== undefined) return b !== undefined;
+
+  const existingTested =
+    typeof existing.listening_stage === 'number' || (existing.listening_next_review_at || 0) > 0;
+  const incomingTested =
+    typeof incoming.listening_stage === 'number' || (incoming.listening_next_review_at || 0) > 0;
+
+  return (
+    (incoming.listening_next_review_at || 0) > (existing.listening_next_review_at || 0) ||
+    (!existingTested && incomingTested)
+  );
+}
+
 export function mergeVocabOnPull<T extends VocabItem>(
   server: T[],
   local: T[],
@@ -392,12 +707,48 @@ export function mergeVocabOnPull<T extends VocabItem>(
 ): T[] {
   const byKey = new Map<string, T>();
   for (const item of [...server, ...local]) {
-    const key = item.word.trim().toLowerCase();
+    const key = normalizeVocabTermKey(item.word);
     if (!key || deleted.has(key)) continue;
     const existing = byKey.get(key);
-    if (!existing || preferIncomingSrs(existing, item)) {
+    if (!existing) {
       byKey.set(key, { ...item, word: key });
+      continue;
     }
+
+    const pickSpelling = preferIncomingSrs(existing, item);
+    const pickListening = preferIncomingListeningSrs(existing, item);
+    const base = pickSpelling ? item : existing;
+    const listeningSrc = pickListening ? item : existing;
+
+    const hasListening =
+      listeningSrc.listening_stage !== undefined ||
+      listeningSrc.listening_next_review_at !== undefined ||
+      listeningSrc.listening_updated_at !== undefined;
+
+    if (!hasListening) {
+      if (pickSpelling) {
+        byKey.set(key, { ...item, word: key });
+      }
+      continue;
+    }
+
+    const merged: T = { ...base, word: key };
+    if (listeningSrc.listening_stage !== undefined) {
+      merged.listening_stage = listeningSrc.listening_stage;
+    } else {
+      delete merged.listening_stage;
+    }
+    if (listeningSrc.listening_next_review_at !== undefined) {
+      merged.listening_next_review_at = listeningSrc.listening_next_review_at;
+    } else {
+      delete merged.listening_next_review_at;
+    }
+    if (listeningSrc.listening_updated_at !== undefined) {
+      merged.listening_updated_at = listeningSrc.listening_updated_at;
+    } else {
+      delete merged.listening_updated_at;
+    }
+    byKey.set(key, merged);
   }
   return Array.from(byKey.values());
 }
@@ -414,6 +765,24 @@ export function mergeBuiltinSrsMaps(
       continue;
     }
     if (preferIncomingSrs(srv, loc)) {
+      merged[k] = loc;
+    }
+  }
+  return merged;
+}
+
+export function mergeBuiltinListeningSrsMaps(
+  localMap: Record<string, ListeningSrsRecord>,
+  serverMap: Record<string, ListeningSrsRecord>
+): Record<string, ListeningSrsRecord> {
+  const merged: Record<string, ListeningSrsRecord> = { ...serverMap };
+  for (const [k, loc] of Object.entries(localMap)) {
+    const srv = merged[k];
+    if (!srv) {
+      merged[k] = loc;
+      continue;
+    }
+    if (preferIncomingListeningSrs(srv, loc)) {
       merged[k] = loc;
     }
   }

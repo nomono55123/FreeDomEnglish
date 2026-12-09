@@ -106,6 +106,7 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
             fetchedHistory: seedData.fetchedHistory || [],
             quizAnswers: seedData.quizAnswers || {},
             builtinSrs: seedData.builtinSrs || {},
+            builtinListeningSrs: seedData.builtinListeningSrs || {},
             geminiKey: seedData.geminiKey || '',
             lastDeletedAt: seedData.lastDeletedAt || 0,
             updatedAt: Date.now(),

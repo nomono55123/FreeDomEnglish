@@ -14,12 +14,18 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { VocabItem } from '../data/mockData';
+import { getCachedBuiltinDecks, loadBuiltinDecksForMode } from '../lib/vocabDecks';
 import {
+  DAY_MS,
+  buildSpellingSegments,
+  cleanTypingTarget,
   computeNextSrs,
   extractTypingKeyAction,
+  formatInlineBlankPreview,
   formatRelativeReviewTime,
   getQuizPoolStats,
   mergeVocabCandidates,
+  normalizeVocabTermKey,
   resolveClozePrompt,
   selectSrsQuizDeck,
   type BuiltinVocabEntry,
@@ -49,14 +55,11 @@ interface SessionResultItem {
   nextIntervalDays: number;
 }
 
-let cachedNgsl: BuiltinVocabEntry[] | null = null;
-let cachedToeic: BuiltinVocabEntry[] | null = null;
-
 const MODE_OPTIONS: { id: VocabPracticeMode; label: string; desc: string }[] = [
-  { id: 'user', label: '僅自建生字', desc: '只測驗你從文章收藏的單字' },
+  { id: 'user', label: '僅自建生字', desc: '測驗你從文章收藏的單字與片語' },
   { id: 'ngsl', label: '日常高頻 NGSL', desc: '2,800+ 日常核心字彙（繁中＋例句）' },
   { id: 'toeic', label: '多益核心 TOEIC', desc: '5,100+ 4★–5★ 商務核心字彙' },
-  { id: 'mixed', label: '混合模式', desc: '自建生字 + 日常高頻 + 多益核心共用排程' },
+  { id: 'mixed', label: '混合模式', desc: '自建字彙＋日常高頻＋多益核心共用排程' },
 ];
 
 const QWERTY_ROW_1 = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
@@ -76,16 +79,21 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
   onStopSpeaking,
   onSessionActiveChange,
 }) => {
-  const [ngslData, setNgslData] = useState<BuiltinVocabEntry[]>(cachedNgsl || []);
-  const [toeicData, setToeicData] = useState<BuiltinVocabEntry[]>(cachedToeic || []);
+  const initialDecks = getCachedBuiltinDecks();
+  const [ngslData, setNgslData] = useState<BuiltinVocabEntry[]>(initialDecks.ngsl);
+  const [toeicData, setToeicData] = useState<BuiltinVocabEntry[]>(initialDecks.toeic);
   const [failedMode, setFailedMode] = useState<VocabPracticeMode | null>(null);
 
   const [sessionPhase, setSessionPhase] = useState<'setup' | 'active' | 'summary'>('setup');
   const [questionPhase, setQuestionPhase] = useState<'typing' | 'answered'>('typing');
   const [deck, setDeck] = useState<QuizCandidate[]>([]);
+  const [initialDeckCount, setInitialDeckCount] = useState<number>(0);
   const [qIdx, setQIdx] = useState<number>(0);
   const [typedInput, setTypedInput] = useState<string>('');
   const [usedHint, setUsedHint] = useState<boolean>(false);
+  const [failedInRoundKeys, setFailedInRoundKeys] = useState<Set<string>>(() => new Set());
+  const [pendingRequeueOnNext, setPendingRequeueOnNext] = useState<boolean>(false);
+  const [passedCount, setPassedCount] = useState<number>(0);
   const [lastAnsweredSrs, setLastAnsweredSrs] = useState<SrsRecord | null>(null);
   const [practiceSlow, setPracticeSlow] = useState<boolean>(false);
   const [sessionResults, setSessionResults] = useState<SessionResultItem[]>([]);
@@ -107,46 +115,19 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
   const loadError = failedMode === mode ? '詞庫載入失敗，請確認網路連線後再試。' : '';
   const loadingMode = (missingNgsl || missingToeic) && !loadError;
 
-  // Lazy Load 雙詞庫 JSON：僅在切換到需要該詞庫的模式時動態下載
+  // Lazy Load 共用雙詞庫 JSON：僅在切換到需要該詞庫的模式時動態下載並快取
   useEffect(() => {
     let cancelled = false;
     if (!missingNgsl && !missingToeic) {
       return;
     }
 
-    const tasks: Promise<void>[] = [];
-    if (missingNgsl) {
-      tasks.push(
-        (cachedNgsl
-          ? Promise.resolve(cachedNgsl)
-          : fetch('/data/vocab_ngsl.json').then((r) => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              return r.json();
-            })
-        ).then((data: BuiltinVocabEntry[]) => {
-          cachedNgsl = data;
-          if (!cancelled) setNgslData(data);
-        })
-      );
-    }
-    if (missingToeic) {
-      tasks.push(
-        (cachedToeic
-          ? Promise.resolve(cachedToeic)
-          : fetch('/data/vocab_toeic.json').then((r) => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              return r.json();
-            })
-        ).then((data: BuiltinVocabEntry[]) => {
-          cachedToeic = data;
-          if (!cancelled) setToeicData(data);
-        })
-      );
-    }
-
-    Promise.all(tasks)
-      .then(() => {
-        if (!cancelled) setFailedMode(null);
+    loadBuiltinDecksForMode(mode)
+      .then(({ ngsl, toeic }) => {
+        if (cancelled) return;
+        if (ngsl.length > 0) setNgslData(ngsl);
+        if (toeic.length > 0) setToeicData(toeic);
+        setFailedMode(null);
       })
       .catch(() => {
         if (!cancelled) setFailedMode(mode);
@@ -175,10 +156,19 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     );
   }, [currentQuestion]);
 
+  const targetLetters = useMemo(
+    () => (cloze ? cleanTypingTarget(cloze.expectedWord) : ''),
+    [cloze]
+  );
+  const spellingSegments = useMemo(
+    () => (cloze ? buildSpellingSegments(cloze.expectedWord) : []),
+    [cloze]
+  );
+
   const isCurrentInUserVocab = useMemo(() => {
     if (!currentQuestion) return false;
-    const key = currentQuestion.word.trim().toLowerCase();
-    return userVocab.some((v) => v.word.trim().toLowerCase() === key);
+    const key = normalizeVocabTermKey(currentQuestion.word);
+    return userVocab.some((v) => normalizeVocabTermKey(v.word) === key);
   }, [currentQuestion, userVocab]);
 
   const activeSpeechRate = practiceSlow ? 0.75 : 1.0;
@@ -190,9 +180,13 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
     onStopSpeaking();
     setDeck(selected);
+    setInitialDeckCount(selected.length);
     setQIdx(0);
     setTypedInput('');
     setUsedHint(false);
+    setFailedInRoundKeys(new Set());
+    setPendingRequeueOnNext(false);
+    setPassedCount(0);
     setLastAnsweredSrs(null);
     setQuestionPhase('typing');
     setSessionResults([]);
@@ -205,33 +199,65 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     setQuestionPhase('typing');
     setTypedInput('');
     setUsedHint(false);
+    setFailedInRoundKeys(new Set());
+    setPendingRequeueOnNext(false);
+    setPassedCount(0);
     setLastAnsweredSrs(null);
   };
 
   const submitTypedValue = useCallback(
     (nextValue: string) => {
       if (!currentQuestion || !cloze || questionPhase !== 'typing') return;
-      const expected = cloze.expectedWord;
-      const cleaned = nextValue.replace(/[^a-zA-Z]/g, '').slice(0, expected.length);
+      const cleaned = nextValue.replace(/[^a-zA-Z]/g, '').slice(0, targetLetters.length);
       setTypedInput(cleaned);
 
       if (
-        cleaned.length === expected.length &&
-        cleaned.toLowerCase() === expected.toLowerCase()
+        cleaned.length === targetLetters.length &&
+        cleaned.toLowerCase() === targetLetters.toLowerCase()
       ) {
-        const isCorrect = !usedHint;
-        const nextSrs = computeNextSrs(currentQuestion, isCorrect);
-        onRecordAnswer(currentQuestion, isCorrect, nextSrs);
-        setLastAnsweredSrs(nextSrs);
-        setSessionResults((prev) => [
-          ...prev,
-          {
-            word: expected,
-            meaning: currentQuestion.meaning,
-            usedHint,
-            nextIntervalDays: nextSrs.intervalDays,
-          },
-        ]);
+        const wordKey = currentQuestion.key;
+        const alreadyFailedInRound = failedInRoundKeys.has(wordKey);
+        const nowMs = Date.now();
+
+        if (alreadyFailedInRound) {
+          // 尾端重練過關後維持原本錯誤排程（明天複習），不覆寫為 7 天；若又點提示則繼續排尾端
+          setLastAnsweredSrs({
+            isTested: true,
+            intervalDays: 1,
+            nextReviewAt: nowMs + DAY_MS,
+            srsUpdatedAt: nowMs,
+          });
+          setPendingRequeueOnNext(usedHint);
+          if (!usedHint) {
+            setPassedCount((c) => c + 1);
+          }
+        } else {
+          const isCorrect = !usedHint;
+          const nextSrs = computeNextSrs(currentQuestion, isCorrect, nowMs);
+          onRecordAnswer(currentQuestion, isCorrect, nextSrs);
+          setLastAnsweredSrs(nextSrs);
+          setSessionResults((prev) => [
+            ...prev,
+            {
+              word: currentQuestion.word,
+              meaning: currentQuestion.meaning,
+              usedHint,
+              nextIntervalDays: nextSrs.intervalDays,
+            },
+          ]);
+          if (usedHint) {
+            setFailedInRoundKeys((prev) => {
+              const next = new Set(prev);
+              next.add(wordKey);
+              return next;
+            });
+            setPendingRequeueOnNext(true);
+          } else {
+            setPassedCount((c) => c + 1);
+            setPendingRequeueOnNext(false);
+          }
+        }
+
         setQuestionPhase('answered');
         onSpeakText(currentQuestion.sentenceEn, activeSpeechRate);
       }
@@ -240,6 +266,8 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
       currentQuestion,
       cloze,
       questionPhase,
+      targetLetters,
+      failedInRoundKeys,
       usedHint,
       onRecordAnswer,
       onSpeakText,
@@ -250,10 +278,10 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
   const handleAppendChar = useCallback(
     (ch: string) => {
       if (!cloze || questionPhase !== 'typing') return;
-      if (typedInput.length >= cloze.expectedWord.length) return;
+      if (typedInput.length >= targetLetters.length) return;
       submitTypedValue(`${typedInput}${ch.toLowerCase()}`);
     },
-    [cloze, questionPhase, typedInput, submitTypedValue]
+    [cloze, questionPhase, typedInput, targetLetters.length, submitTypedValue]
   );
 
   const handleBackspace = useCallback(() => {
@@ -268,17 +296,24 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
   const handleNextQuestion = useCallback(() => {
     onStopSpeaking();
-    if (qIdx + 1 < deck.length) {
+    const shouldRequeue = pendingRequeueOnNext && Boolean(currentQuestion);
+    const totalAfterRequeue = shouldRequeue ? deck.length + 1 : deck.length;
+    if (shouldRequeue && currentQuestion) {
+      setDeck((prev) => [...prev, currentQuestion]);
+    }
+    if (qIdx + 1 < totalAfterRequeue) {
       setQIdx((prev) => prev + 1);
       setTypedInput('');
       setUsedHint(false);
+      setPendingRequeueOnNext(false);
       setLastAnsweredSrs(null);
       setQuestionPhase('typing');
     } else {
+      setPendingRequeueOnNext(false);
       setQuestionPhase('typing');
       setSessionPhase('summary');
     }
-  }, [onStopSpeaking, qIdx, deck.length]);
+  }, [onStopSpeaking, pendingRequeueOnNext, currentQuestion, deck.length, qIdx]);
 
   const handleToggleSlowAndReplay = () => {
     if (!currentQuestion) return;
@@ -402,7 +437,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               {availableCount === 0 ? (
                 <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-xs text-emerald-200 leading-relaxed">
                   {poolStats.totalEligible === 0
-                    ? '目前此模式尚無可拼字測驗的單字（多字片語僅保留於生字庫瀏覽，不參與單字拼字）。可切換「日常高頻 NGSL」或「多益核心 TOEIC」開始練習！'
+                    ? '目前此模式尚無可拼字測驗的字詞，可切換「日常高頻 NGSL」或「多益核心 TOEIC」開始練習！'
                     : `🎉 已完成目前所有新字與到期複習！下一批複習將於「${formatRelativeReviewTime(
                         poolStats.earliestNextReviewAt || 0
                       )}」開放。`}
@@ -411,7 +446,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                 <div className="space-y-4 pt-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs text-zinc-400">每次題數：</span>
-                    {[5, 10, 20, 30].map((n) => (
+                    {[5, 10, 15, 20, 30].map((n) => (
                       <button
                         key={n}
                         type="button"
@@ -455,8 +490,8 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
         <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-xs text-zinc-400 space-y-1.5 leading-relaxed">
           <div className="text-zinc-200 font-medium">練習方式說明</div>
-          <p>• 電腦端可直接打字（開著中文輸入法也會自動對齊英文鍵位），手機端內建純英文鍵盤無系統工具列遮擋。</p>
-          <p>• 拼對後原地亮綠補齊單字並朗讀完整英文例句，下方無縫切換為「慢速 / 重聽 / 下一題」與「＋收入自建生字庫」。</p>
+          <p>• 單字與多字片語皆可作答，片語只須連續輸入英文字母（會自動跳過空白），電腦開著中文輸入法也能直接拼。</p>
+          <p>• 若點 💡 查看答案，系統會排為明天複習，並把該題塞回本輪尾端重練，直到不靠提示拼對才過關。</p>
         </div>
       </div>
     );
@@ -530,16 +565,35 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
   const isAnswered = questionPhase === 'answered';
   const completedWordDisplay = cloze.matchedInSentence || cloze.expectedWord;
-  const progressPct = ((qIdx + (isAnswered ? 1 : 0)) / deck.length) * 100;
-  const wordLen = cloze.expectedWord.length;
+  const totalUnique = initialDeckCount || deck.length || 1;
+  const progressPct = Math.min(100, (passedCount / totalUnique) * 100);
+  const isRetryRound = failedInRoundKeys.has(currentQuestion.key);
+  const queuedRetryRemaining =
+    qIdx < totalUnique
+      ? Math.max(0, deck.length - totalUnique) + (pendingRequeueOnNext ? 1 : 0)
+      : Math.max(0, deck.length - qIdx - (isAnswered ? 1 : 0)) + (pendingRequeueOnNext ? 1 : 0);
 
-  const slotSizeClass =
-    wordLen >= 12
-      ? 'flex-1 max-w-6 sm:max-w-7 h-8 sm:h-9 text-sm sm:text-base'
-      : wordLen >= 9
-      ? 'flex-1 max-w-7 sm:max-w-8 h-9 sm:h-10 text-base sm:text-lg'
-      : 'w-8 sm:w-9 h-10 sm:h-11 text-lg sm:text-xl';
-  const slotGapClass = wordLen >= 12 ? 'gap-0.5' : wordLen >= 9 ? 'gap-1' : 'gap-1.5';
+  const hasMultipleSegments = spellingSegments.length > 1;
+  const longestWordLen = Math.max(
+    1,
+    ...spellingSegments
+      .filter((s): s is { type: 'word'; chars: string[]; letterStartIndex: number } => s.type === 'word')
+      .map((s) => s.chars.length)
+  );
+  const wordLen = targetLetters.length;
+
+  const slotSizeClass = hasMultipleSegments
+    ? longestWordLen >= 10
+      ? 'w-6 sm:w-7 h-8 sm:h-9 text-sm sm:text-base'
+      : longestWordLen >= 7
+      ? 'w-7 sm:w-8 h-9 sm:h-10 text-base sm:text-lg'
+      : 'w-7 sm:w-9 h-9 sm:h-11 text-lg sm:text-xl'
+    : wordLen >= 12
+    ? 'flex-1 max-w-6 sm:max-w-7 h-8 sm:h-9 text-sm sm:text-base'
+    : wordLen >= 9
+    ? 'flex-1 max-w-7 sm:max-w-8 h-9 sm:h-10 text-base sm:text-lg'
+    : 'w-8 sm:w-9 h-10 sm:h-11 text-lg sm:text-xl';
+  const slotGapClass = longestWordLen >= 10 ? 'gap-0.5' : longestWordLen >= 8 ? 'gap-1' : 'gap-1.5';
 
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-950 select-none">
@@ -555,10 +609,19 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
         </button>
 
         <div className="flex-1 space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-amber-300 font-semibold">
-              {qIdx + 1} / {deck.length}
-            </span>
+          <div className="flex items-center justify-between text-[11px] gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-amber-300 font-semibold">
+                {qIdx < totalUnique
+                  ? `${qIdx + 1} / ${totalUnique}`
+                  : `尾端重練（剩 ${deck.length - qIdx} 題）`}
+              </span>
+              {queuedRetryRemaining > 0 && qIdx < totalUnique && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px]">
+                  待重練 +{queuedRetryRemaining}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-1.5">
               <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
                 {currentQuestion.source === 'user'
@@ -569,7 +632,15 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               </span>
               {isAnswered && lastAnsweredSrs ? (
                 <span className="px-2 py-0.5 rounded-full bg-teal-500/20 border border-teal-400/40 text-teal-200 font-medium">
-                  {formatRelativeReviewTime(lastAnsweredSrs.nextReviewAt)}
+                  {pendingRequeueOnNext
+                    ? '明天複習 · 待會尾端重練'
+                    : isRetryRound
+                    ? '重練過關（明天複習）'
+                    : formatRelativeReviewTime(lastAnsweredSrs.nextReviewAt)}
+                </span>
+              ) : isRetryRound ? (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300">
+                  尾端重練（需無提示）
                 </span>
               ) : (
                 <span
@@ -628,10 +699,8 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                         {completedWordDisplay}
                       </span>
                     ) : (
-                      <span className="inline-flex items-baseline mx-1 px-2 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-sm sm:text-xl">
-                        {typedInput
-                          ? typedInput.padEnd(wordLen, '_')
-                          : `${cloze.expectedWord[0]}${'_'.repeat(Math.max(0, wordLen - 1))}`}
+                      <span className="inline-flex items-baseline mx-1 px-2 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-sm sm:text-xl whitespace-pre-wrap">
+                        {formatInlineBlankPreview(cloze.expectedWord, typedInput)}
                         {cloze.preservedSuffix && (
                           <span className="text-zinc-300">{cloze.preservedSuffix}</span>
                         )}
@@ -651,42 +720,70 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               )}
             </div>
 
-            {/* 單行自適應字母格子區（不換行；電腦版右側保留 💡 提示鈕，手機版 💡 放於鍵盤左下角） */}
+            {/* 自適應字母格子區：單字維持單行不換行；多字片語按單字分組，自動跳過空白並提示每詞首字 */}
             {!isAnswered && (
               <div className="space-y-2 pt-0.5">
                 <div className="flex items-center gap-2">
                   <div
                     aria-label="拼字顯示區"
-                    className={`flex-1 min-h-[52px] bg-zinc-950 border border-zinc-700/80 rounded-2xl px-2.5 py-2 flex items-center justify-center flex-nowrap overflow-hidden ${slotGapClass}`}
+                    className={`flex-1 min-h-[52px] bg-zinc-950 border border-zinc-700/80 rounded-2xl px-2.5 py-2 flex items-center justify-center ${
+                      hasMultipleSegments
+                        ? 'flex-wrap gap-x-2.5 gap-y-2'
+                        : `flex-nowrap overflow-hidden ${slotGapClass}`
+                    }`}
                   >
-                    {cloze.expectedWord.split('').map((targetCh, idx) => {
-                      const typedCh = typedInput[idx];
-                      const hasTyped = typedCh !== undefined;
-                      const isCharRight =
-                        hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
-                      const isCurrentCursor = idx === typedInput.length;
-
-                      let boxStyle = 'border-zinc-700 text-zinc-600';
-                      if (hasTyped) {
-                        boxStyle = isCharRight
-                          ? 'border-amber-300/80 text-white bg-zinc-900'
-                          : 'border-rose-500 text-rose-400 bg-rose-500/15';
-                      } else if (isCurrentCursor) {
-                        boxStyle = 'border-amber-400/70 text-zinc-500';
+                    {spellingSegments.map((seg, segIdx) => {
+                      if (seg.type === 'separator') {
+                        if (seg.char === ' ') {
+                          return <span key={`sep-${segIdx}`} className="w-1.5 sm:w-2.5 shrink-0" aria-hidden="true" />;
+                        }
+                        return (
+                          <span
+                            key={`sep-${segIdx}`}
+                            className="shrink-0 font-mono text-base sm:text-xl font-bold text-zinc-400 px-0.5"
+                          >
+                            {seg.char}
+                          </span>
+                        );
                       }
 
                       return (
                         <span
-                          key={idx}
-                          className={`${slotSizeClass} border-b-2 rounded-t-md flex items-center justify-center font-mono font-bold transition ${boxStyle}`}
+                          key={`w-${segIdx}`}
+                          className={`inline-flex items-center ${hasMultipleSegments ? 'flex-nowrap' : 'contents'} ${slotGapClass}`}
                         >
-                          {hasTyped ? (
-                            typedCh
-                          ) : idx === 0 && typedInput.length === 0 ? (
-                            <span className="text-zinc-500/50">{targetCh}</span>
-                          ) : (
-                            ''
-                          )}
+                          {seg.chars.map((targetCh, idxInWord) => {
+                            const letterIdx = seg.letterStartIndex + idxInWord;
+                            const typedCh = typedInput[letterIdx];
+                            const hasTyped = typedCh !== undefined;
+                            const isCharRight =
+                              hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
+                            const isCurrentCursor = letterIdx === typedInput.length;
+
+                            let boxStyle = 'border-zinc-700 text-zinc-600';
+                            if (hasTyped) {
+                              boxStyle = isCharRight
+                                ? 'border-amber-300/80 text-white bg-zinc-900'
+                                : 'border-rose-500 text-rose-400 bg-rose-500/15';
+                            } else if (isCurrentCursor) {
+                              boxStyle = 'border-amber-400/70 text-zinc-500';
+                            }
+
+                            return (
+                              <span
+                                key={letterIdx}
+                                className={`${slotSizeClass} border-b-2 rounded-t-md flex items-center justify-center font-mono font-bold transition ${boxStyle}`}
+                              >
+                                {hasTyped ? (
+                                  typedCh
+                                ) : idxInWord === 0 ? (
+                                  <span className="text-zinc-500/50">{targetCh}</span>
+                                ) : (
+                                  ''
+                                )}
+                              </span>
+                            );
+                          })}
                         </span>
                       );
                     })}
@@ -717,7 +814,9 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
                     <span>
                       💡 答案：<strong className="font-mono tracking-wide">{cloze.expectedWord}</strong>
-                      （已記為明天複習，請完整輸入過關）
+                      {isRetryRound
+                        ? '（請再完整輸入，仍需稍後無提示拼對才算過關）'
+                        : '（已記為明天複習，輸入完成後會排到本輪尾端再考一次）'}
                     </span>
                     <button
                       type="button"
@@ -889,7 +988,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                 >
                   <Play className="w-7 h-7 fill-current" />
                   <span className="text-xs font-bold">
-                    {qIdx + 1 < deck.length ? '下一題' : '完成結算'}
+                    {qIdx + 1 < deck.length || pendingRequeueOnNext ? '下一題' : '完成結算'}
                   </span>
                 </button>
               </div>
