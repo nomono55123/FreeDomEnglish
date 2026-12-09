@@ -4,9 +4,13 @@ import {
   SPEECH_CANCEL_SETTLE_MS,
   SPEECH_WARMUP_DELAY_MS,
   SPEECH_WARMUP_IDLE_MS,
+  WARMUP_TONE_AMPLITUDE,
+  buildSoftWarmupSamples,
   cancelSpeechIfBusy,
   computePreSpeakDelayMs,
-  triggerSilentAudioWarmup,
+  ensureAudioChannelWarm,
+  primeAudioContextSync,
+  type WarmupAudioContextLike,
 } from '../src/lib/speechWarmup.ts';
 
 test('cancelSpeechIfBusy avoids redundant cancel() when speechSynthesis is idle', () => {
@@ -44,16 +48,15 @@ test('cancelSpeechIfBusy avoids redundant cancel() when speechSynthesis is idle'
   assert.equal(cancelSpeechIfBusy(null), false);
 });
 
-test('computePreSpeakDelayMs gives 200ms warmup on cold/idle start, 60ms after cancel, 0ms mid-stream', () => {
+test('computePreSpeakDelayMs gives 250ms warmup on cold/idle start, 60ms after cancel, 0ms mid-stream', () => {
   const now = 100_000;
 
-  // First playback in session (cold start) -> 200ms warmup
   assert.equal(
     computePreSpeakDelayMs({ lastActiveAt: 0, nowMs: now, didCancelBusySpeech: false }),
     SPEECH_WARMUP_DELAY_MS
   );
+  assert.equal(SPEECH_WARMUP_DELAY_MS, 250);
 
-  // Idle >= 2 seconds after pause -> 200ms warmup
   assert.equal(
     computePreSpeakDelayMs({
       lastActiveAt: now - SPEECH_WARMUP_IDLE_MS,
@@ -63,7 +66,6 @@ test('computePreSpeakDelayMs gives 200ms warmup on cold/idle start, 60ms after c
     SPEECH_WARMUP_DELAY_MS
   );
 
-  // Mid-stream sequential sentence (< 2s idle, nothing cancelled) -> 0ms immediate
   assert.equal(
     computePreSpeakDelayMs({
       lastActiveAt: now - 500,
@@ -73,7 +75,6 @@ test('computePreSpeakDelayMs gives 200ms warmup on cold/idle start, 60ms after c
     0
   );
 
-  // Interrupted active speech mid-stream (< 2s idle, cancelled) -> 60ms settle
   assert.equal(
     computePreSpeakDelayMs({
       lastActiveAt: now - 500,
@@ -84,6 +85,92 @@ test('computePreSpeakDelayMs gives 200ms warmup on cold/idle start, 60ms after c
   );
 });
 
-test('triggerSilentAudioWarmup gracefully no-ops outside browser Web Audio environments', () => {
-  assert.equal(triggerSilentAudioWarmup(), false);
+test('buildSoftWarmupSamples creates sub-audible non-zero wave with exact zero endpoints', () => {
+  const sampleRate = 48000;
+  const frameCount = Math.round(sampleRate * 0.25);
+  const samples = buildSoftWarmupSamples(frameCount, sampleRate);
+
+  assert.equal(samples.length, frameCount);
+  // Zero endpoints prevent any start/stop click transient
+  assert.equal(samples[0], 0);
+  assert.equal(samples[samples.length - 1], 0);
+
+  let maxAbs = 0;
+  let nonZeroCount = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > maxAbs) maxAbs = abs;
+    if (abs > 0) nonZeroCount += 1;
+  }
+
+  assert.ok(nonZeroCount > frameCount * 0.9, 'Mid-section samples must remain non-zero so hardware wakes');
+  assert.ok(maxAbs > 0 && maxAbs <= WARMUP_TONE_AMPLITUDE + 1e-7);
+});
+
+test('primeAudioContextSync and ensureAudioChannelWarm resume suspended contexts and never stall', async () => {
+  let resumed = 0;
+  let started = 0;
+  let writtenMax = 0;
+
+  const mockCtx: WarmupAudioContextLike = {
+    state: 'suspended',
+    sampleRate: 44100,
+    destination: {} as AudioDestinationNode,
+    resume: async () => {
+      resumed += 1;
+      mockCtx.state = 'running';
+    },
+    createBuffer: (_ch, len) => {
+      const arr = new Float32Array(len);
+      return {
+        getChannelData: () => arr,
+      };
+    },
+    createBufferSource: () => ({
+      buffer: null,
+      connect: () => {},
+      disconnect: () => {},
+      start: () => {
+        started += 1;
+      },
+      onended: null,
+    }),
+  };
+
+  // Capture non-zero buffer content written through channelData
+  const origCreateBuffer = mockCtx.createBuffer;
+  mockCtx.createBuffer = (ch, len, sr) => {
+    const buf = origCreateBuffer(ch, len, sr);
+    return {
+      getChannelData: (c: number) => {
+        const data = buf.getChannelData(c);
+        // Track written max right before microtask returns
+        queueMicrotask(() => {
+          for (let i = 0; i < data.length; i++) {
+            const v = Math.abs(data[i]);
+            if (v > writtenMax) writtenMax = v;
+          }
+        });
+        return data;
+      },
+    };
+  };
+
+  assert.equal(primeAudioContextSync(mockCtx), true);
+  assert.equal(resumed, 1);
+  assert.equal(mockCtx.state, 'running');
+
+  const played = await ensureAudioChannelWarm(10, 20, mockCtx);
+  assert.equal(played, true);
+  assert.equal(started, 1);
+  assert.ok(writtenMax > 0 && writtenMax <= WARMUP_TONE_AMPLITUDE + 1e-7);
+
+  // Even if resume() hangs indefinitely, timeout guarantees ensureAudioChannelWarm still resolves
+  const stalledCtx: WarmupAudioContextLike = {
+    ...mockCtx,
+    state: 'suspended',
+    resume: () => new Promise<void>(() => {}),
+  };
+  const stalledPlayed = await ensureAudioChannelWarm(5, 15, stalledCtx);
+  assert.equal(stalledPlayed, true);
 });
