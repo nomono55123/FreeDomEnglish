@@ -63,7 +63,8 @@ import {
   cancelSpeechIfBusy,
   computePreSpeakDelayMs,
   ensureAudioChannelWarm,
-  primeAudioContextSync,
+  markRealSpeechStarted,
+  primeSpeechChannelsSync,
 } from './lib/speechWarmup';
 import {
   mergeArticles,
@@ -1147,11 +1148,12 @@ export default function App() {
         utterance.onend = finish;
         utterance.onerror = finish;
         lastAudioActiveAtRef.current = Date.now();
+        markRealSpeechStarted();
         synth.speak(utterance);
       };
 
       if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
-        primeAudioContextSync();
+        primeSpeechChannelsSync();
         void ensureAudioChannelWarm(delayMs).then(speakNow, speakNow);
       } else if (delayMs > 0) {
         window.setTimeout(speakNow, delayMs);
@@ -1166,7 +1168,7 @@ export default function App() {
       showToast('此瀏覽器不支援語音朗讀');
       return;
     }
-    primeAudioContextSync();
+    primeSpeechChannelsSync();
     const freshVoices = window.speechSynthesis.getVoices();
     if (freshVoices.length > 0) {
       setAvailableVoices(freshVoices);
@@ -1281,7 +1283,7 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.code === 'Space') {
         e.preventDefault();
-        primeAudioContextSync();
+        primeSpeechChannelsSync();
         setIsPlaying((p) => !p);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
@@ -1301,7 +1303,7 @@ export default function App() {
   }, [currentIndex, currentArticle, subtitleMode]);
 
   const triggerSmartPrev = () => {
-    primeAudioContextSync();
+    primeSpeechChannelsSync();
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     if (elapsed > 1.5 || currentIndex === 0) {
@@ -1318,7 +1320,7 @@ export default function App() {
   };
 
   const handlePrevPointerDown = () => {
-    primeAudioContextSync();
+    primeSpeechChannelsSync();
     longPressTriggeredRef.current = false;
     prevBtnTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
@@ -1627,7 +1629,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     setSelectedWord(null);
     if (shouldResume) {
-      primeAudioContextSync();
+      primeSpeechChannelsSync();
       setIsPlaying(true);
     }
   };
@@ -2809,7 +2811,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               key={s.id}
               ref={isActive ? activeSentenceRef : null}
               onClick={() => {
-                primeAudioContextSync();
+                primeSpeechChannelsSync();
                 setCurrentIndex(idx);
                 setShadowingResult(null);
                 setIsPlaying(true);
@@ -3826,7 +3828,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               {!(activeTab === 'practice' && practiceType === 'listening') && (
               <button
                 onClick={() => {
-                  if (!isPlaying) primeAudioContextSync();
+                  if (!isPlaying) primeSpeechChannelsSync();
                   setPocketMode(true);
                   if (!isPlaying) setIsPlaying(true);
                   showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
@@ -4036,7 +4038,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
               <button
                 onClick={() => {
-                  if (!isPlaying) primeAudioContextSync();
+                  if (!isPlaying) primeSpeechChannelsSync();
                   setIsPlaying(!isPlaying);
                 }}
                 className="flex-[1.3] py-3.5 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-base font-bold flex items-center justify-center gap-2 shadow-lg active:scale-95 transition"
@@ -4588,7 +4590,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (!isPlaying) primeAudioContextSync();
+                if (!isPlaying) primeSpeechChannelsSync();
                 setIsPlaying((p) => !p);
               }}
               className="px-6 py-2.5 rounded-full border border-zinc-900 text-zinc-800 text-xs active:bg-zinc-900"

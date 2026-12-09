@@ -1,6 +1,8 @@
 export const SPEECH_WARMUP_DELAY_MS = 250;
 export const SPEECH_WARMUP_IDLE_MS = 2000;
 export const SPEECH_CANCEL_SETTLE_MS = 60;
+export const SPEECH_PRIME_DEBOUNCE_MS = 1200;
+export const SPEECH_UNLOCK_GUARD_MS = 250;
 export const WARMUP_TONE_AMPLITUDE = 0.0003; // 約 -70dB：人耳幾乎不可聞，但能喚醒 iOS 喇叭 DAC/AMP
 export const AUDIO_RESUME_TIMEOUT_MS = 150;
 
@@ -10,14 +12,43 @@ export interface SpeechCancelLike {
   cancel: () => void;
 }
 
+export interface SpeechSynthPrimeLike extends SpeechCancelLike {
+  speak: (utterance: SpeechSynthesisUtterance) => void;
+}
+
+export interface SpeechPrimeState {
+  lastPrimedAt: number;
+  activeUnlockAt?: number;
+}
+
 /**
  * 只在語音合成器確實正在朗讀或排隊中時才呼叫 cancel()，
- * 避免閒置狀態下無謂重置手機 TTS 音訊緩衝，造成開頭聲音糊成一團。
+ * 避免閒置狀態下無謂重置手機 TTS 音訊緩衝，造成開頭聲音糊成一團；
+ * 若目前僅是剛送出的無聲解鎖單空格正在暖機（尚未開始真正念句），亦不提前 cancel 毀掉解鎖。
  */
-export function cancelSpeechIfBusy(synth: SpeechCancelLike | null | undefined): boolean {
+export function cancelSpeechIfBusy(
+  synth: SpeechCancelLike | null | undefined,
+  options?: {
+    nowMs?: number;
+    primeState?: SpeechPrimeState;
+    unlockGuardMs?: number;
+  }
+): boolean {
   if (!synth) return false;
   if (!synth.speaking && !synth.pending) {
     return false;
+  }
+  const unlockAt =
+    options?.primeState !== undefined ? options.primeState.activeUnlockAt ?? 0 : activePrimeUnlockAt;
+  const now = options?.nowMs ?? Date.now();
+  const guardMs = options?.unlockGuardMs ?? SPEECH_UNLOCK_GUARD_MS;
+  if (unlockAt > 0 && now - unlockAt < guardMs) {
+    return false;
+  }
+  if (options?.primeState) {
+    options.primeState.activeUnlockAt = 0;
+  } else {
+    activePrimeUnlockAt = 0;
   }
   try {
     synth.cancel();
@@ -106,6 +137,20 @@ export interface WarmupAudioContextLike {
 }
 
 let sharedAudioContext: AudioContext | null = null;
+let lastSpeechPrimeAt = 0;
+let activePrimeUnlockAt = 0;
+
+/**
+ * 在真正要念出句子／單字時呼叫，解除無聲預解鎖單空格的保護視窗，
+ * 讓之後的 Pause / 切句仍能正常 cancel 正在朗讀的語音。
+ */
+export function markRealSpeechStarted(primeState?: SpeechPrimeState): void {
+  if (primeState) {
+    primeState.activeUnlockAt = 0;
+  } else {
+    activePrimeUnlockAt = 0;
+  }
+}
 
 function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -146,6 +191,87 @@ export function primeAudioContextSync(customCtx?: WarmupAudioContextLike | null)
   } catch {
     return false;
   }
+}
+
+/**
+ * 在使用者點擊事件同步堆疊內同步送出一個無聲單空格 utterance（volume=0），
+ * 讓 iOS Safari 在進入 250ms 音訊暖機等待前就能立刻通過 speechSynthesis 手勢授權鎖。
+ * - 只在閒置（!speaking && !pending）且超過節流視窗時觸發。
+ */
+export function primeSpeechSynthesisSync(options?: {
+  synth?: SpeechSynthPrimeLike | null;
+  utteranceFactory?: (text: string) => SpeechSynthesisUtterance;
+  nowMs?: number;
+  primeState?: SpeechPrimeState;
+  debounceMs?: number;
+}): boolean {
+  const synth =
+    options?.synth !== undefined
+      ? options.synth
+      : typeof window !== 'undefined' && 'speechSynthesis' in window
+      ? (window.speechSynthesis as unknown as SpeechSynthPrimeLike)
+      : null;
+
+  if (!synth || typeof synth.speak !== 'function') return false;
+  if (synth.speaking || synth.pending) return false;
+
+  const now = options?.nowMs ?? Date.now();
+  const state: SpeechPrimeState = options?.primeState ?? {
+    get lastPrimedAt() {
+      return lastSpeechPrimeAt;
+    },
+    set lastPrimedAt(v: number) {
+      lastSpeechPrimeAt = v;
+    },
+    get activeUnlockAt() {
+      return activePrimeUnlockAt;
+    },
+    set activeUnlockAt(v: number | undefined) {
+      activePrimeUnlockAt = v ?? 0;
+    },
+  };
+  const debounceMs = options?.debounceMs ?? SPEECH_PRIME_DEBOUNCE_MS;
+
+  if (state.lastPrimedAt > 0 && now - state.lastPrimedAt < debounceMs) {
+    return false;
+  }
+
+  try {
+    const createUtterance =
+      options?.utteranceFactory ??
+      (typeof SpeechSynthesisUtterance !== 'undefined'
+        ? (t: string) => new SpeechSynthesisUtterance(t)
+        : null);
+    if (!createUtterance) return false;
+
+    const silentUnlock = createUtterance(' ');
+    silentUnlock.lang = 'en-US';
+    silentUnlock.volume = 0;
+    silentUnlock.rate = 10;
+    const clearUnlockFlag = () => {
+      if (state.activeUnlockAt === now) {
+        state.activeUnlockAt = 0;
+      }
+    };
+    silentUnlock.onend = clearUnlockFlag;
+    silentUnlock.onerror = clearUnlockFlag;
+    state.lastPrimedAt = now;
+    state.activeUnlockAt = now;
+    synth.speak(silentUnlock);
+    return true;
+  } catch {
+    state.activeUnlockAt = 0;
+    return false;
+  }
+}
+
+/**
+ * 同步點擊雙重解鎖：同時解鎖 iOS Safari 的 Web AudioContext 與 Web SpeechSynthesis，
+ * 避免後續 250ms 暖機完成後因為脫離點擊堆疊而被 Safari 靜音擋播。
+ */
+export function primeSpeechChannelsSync(): void {
+  primeAudioContextSync();
+  primeSpeechSynthesisSync();
 }
 
 /**
