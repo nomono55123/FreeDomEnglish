@@ -49,12 +49,13 @@ import {
   type VocabPracticeMode,
 } from './lib/vocabSrs';
 import {
-  VOICE_PREF_AUTO,
+  DEFAULT_EN_VOICE_ROLE,
+  DEFAULT_ZH_VOICE_ROLE,
   VOICE_PREF_SYSTEM,
   VOICE_STORAGE_KEY_EN,
   VOICE_STORAGE_KEY_ZH,
-  filterVoicesForLang,
-  formatVoiceOptionLabel,
+  getCuratedVoiceOptions,
+  normalizeVoicePreference,
   resolveVoicePreference,
 } from './lib/speechVoice';
 import {
@@ -437,11 +438,17 @@ export default function App() {
     initialData.builtinListeningSrs
   );
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
-  const [preferredEnVoice, setPreferredEnVoice] = useState<string>(
-    () => localStorage.getItem(VOICE_STORAGE_KEY_EN) || VOICE_PREF_AUTO
+  const [preferredEnVoice, setPreferredEnVoice] = useState<string>(() =>
+    normalizeVoicePreference(
+      'en-US',
+      localStorage.getItem(VOICE_STORAGE_KEY_EN) || DEFAULT_EN_VOICE_ROLE
+    )
   );
-  const [preferredZhVoice, setPreferredZhVoice] = useState<string>(
-    () => localStorage.getItem(VOICE_STORAGE_KEY_ZH) || VOICE_PREF_AUTO
+  const [preferredZhVoice, setPreferredZhVoice] = useState<string>(() =>
+    normalizeVoicePreference(
+      'zh-TW',
+      localStorage.getItem(VOICE_STORAGE_KEY_ZH) || DEFAULT_ZH_VOICE_ROLE
+    )
   );
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() => {
     try {
@@ -3455,20 +3462,20 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             </div>
 
             {(() => {
-              const enVoices = filterVoicesForLang(availableVoices, 'en-US');
-              const zhVoices = filterVoicesForLang(availableVoices, 'zh-TW');
-              const hasEnCustom =
-                preferredEnVoice !== VOICE_PREF_AUTO &&
-                preferredEnVoice !== VOICE_PREF_SYSTEM &&
-                !enVoices.some(
-                  (v) => v.voiceURI === preferredEnVoice || v.name === preferredEnVoice
-                );
-              const hasZhCustom =
-                preferredZhVoice !== VOICE_PREF_AUTO &&
-                preferredZhVoice !== VOICE_PREF_SYSTEM &&
-                !zhVoices.some(
-                  (v) => v.voiceURI === preferredZhVoice || v.name === preferredZhVoice
-                );
+              const enOptions = getCuratedVoiceOptions(availableVoices, 'en-US');
+              const zhOptions = getCuratedVoiceOptions(availableVoices, 'zh-TW');
+              const enInstalledCount = enOptions.filter((o) => o.installed).length;
+              const zhInstalledCount = zhOptions.filter((o) => o.installed).length;
+              const enSelectValue = normalizeVoicePreference(
+                'en-US',
+                preferredEnVoice,
+                availableVoices
+              );
+              const zhSelectValue = normalizeVoicePreference(
+                'zh-TW',
+                preferredZhVoice,
+                availableVoices
+              );
               const refreshDeviceVoices = () => {
                 if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
                 const fresh = window.speechSynthesis.getVoices();
@@ -3479,10 +3486,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <div className="pt-2 border-t border-zinc-800 space-y-2.5">
                   <div>
                     <div className="text-xs font-medium text-zinc-200">
-                      朗讀語音選擇（依本機裝置儲存）
+                      朗讀語音選擇（精選高音質 · 依本機裝置儲存）
                     </div>
                     <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                      iPhone 在「設定 → 輔助使用 → 語音內容」更換聲音後若無反應，可在此指定系統已下載語音，或選「跟隨系統預設」。
+                      已自動過濾搞怪與機器人語音，每種腔調各選用本機最高音質人聲；若需吃 iPhone「輔助使用」系統語音請選「跟隨系統預設」。
                     </div>
                   </div>
 
@@ -3490,31 +3497,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span>英文語音</span>
                       <span className="text-zinc-500">
-                        {enVoices.length > 0 ? `${enVoices.length} 個可用` : '僅預設選項'}
+                        {availableVoices.length > 0
+                          ? `可用 ${enInstalledCount} / ${enOptions.length} 角色`
+                          : '偵測裝置語音中'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
                       <select
                         aria-label="英文朗讀語音"
-                        value={preferredEnVoice}
+                        value={enSelectValue}
                         onChange={(e) => setPreferredEnVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
                         className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        {enOptions.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.id}
+                            disabled={availableVoices.length > 0 && !opt.installed}
+                          >
+                            {opt.optionText}
+                          </option>
+                        ))}
                         <option value={VOICE_PREF_SYSTEM}>
                           跟隨系統預設（套用系統輔助使用聲音）
                         </option>
-                        {hasEnCustom && (
-                          <option value={preferredEnVoice}>
-                            已保存語音（{preferredEnVoice}）
-                          </option>
-                        )}
-                        {enVoices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {formatVoiceOptionLabel(v)}
-                          </option>
-                        ))}
                       </select>
                       <button
                         type="button"
@@ -3530,31 +3537,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span>中文語音</span>
                       <span className="text-zinc-500">
-                        {zhVoices.length > 0 ? `${zhVoices.length} 個可用` : '僅預設選項'}
+                        {availableVoices.length > 0
+                          ? `可用 ${zhInstalledCount} / ${zhOptions.length} 角色`
+                          : '偵測裝置語音中'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
                       <select
                         aria-label="中文朗讀語音"
-                        value={preferredZhVoice}
+                        value={zhSelectValue}
                         onChange={(e) => setPreferredZhVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
                         className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        {zhOptions.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.id}
+                            disabled={availableVoices.length > 0 && !opt.installed}
+                          >
+                            {opt.optionText}
+                          </option>
+                        ))}
                         <option value={VOICE_PREF_SYSTEM}>
                           跟隨系統預設（套用系統輔助使用聲音）
                         </option>
-                        {hasZhCustom && (
-                          <option value={preferredZhVoice}>
-                            已保存語音（{preferredZhVoice}）
-                          </option>
-                        )}
-                        {zhVoices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {formatVoiceOptionLabel(v)}
-                          </option>
-                        ))}
                       </select>
                       <button
                         type="button"
