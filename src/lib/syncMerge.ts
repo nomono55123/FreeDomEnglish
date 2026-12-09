@@ -2,7 +2,13 @@
 import type { VocabItem } from '../data/mockData';
 import { recordFetchedHistory, type FetchedHistoryEntry } from './articleDedupe.ts';
 import { pruneExpiredUnstarredArticles, sortArticles, type SortableArticleLike } from './articleSort.ts';
-import { mergeBuiltinSrsMaps, mergeVocabOnPull, type SrsRecord } from './vocabSrs.ts';
+import {
+  mergeBuiltinListeningSrsMaps,
+  mergeBuiltinSrsMaps,
+  mergeVocabOnPull,
+  type ListeningSrsRecord,
+  type SrsRecord,
+} from './vocabSrs.ts';
 
 export interface SyncArticleLike extends SortableArticleLike {
   sentences?: { zh?: string }[];
@@ -17,6 +23,7 @@ export interface SyncState<A extends SyncArticleLike, V extends VocabItem> {
   fetchedHistory: FetchedHistoryEntry[];
   quizAnswers: Record<string, Record<number, number>>;
   builtinSrs: Record<string, SrsRecord>;
+  builtinListeningSrs?: Record<string, ListeningSrsRecord>;
   geminiKey: string;
 }
 
@@ -80,6 +87,16 @@ export function mergeBuiltinSrs(
   return server && typeof server === 'object' ? mergeBuiltinSrsMaps(local, server) : local;
 }
 
+export function mergeBuiltinListeningSrs(
+  server: Record<string, ListeningSrsRecord> | undefined,
+  local: Record<string, ListeningSrsRecord> | undefined
+): Record<string, ListeningSrsRecord> | undefined {
+  if (server && typeof server === 'object') {
+    return mergeBuiltinListeningSrsMaps(local || {}, server);
+  }
+  return local;
+}
+
 export function mergeGeminiKey(server: string | undefined, local: string): string {
   return local || server || '';
 }
@@ -90,6 +107,10 @@ export function mergeSyncState<A extends SyncArticleLike, V extends VocabItem>(
   local: SyncState<A, V>,
   options: SyncMergeOptions
 ): SyncState<A, V> {
+  const mergedListening = mergeBuiltinListeningSrs(
+    server.builtinListeningSrs,
+    local.builtinListeningSrs
+  );
   return {
     articles: mergeArticles(server.articles, local.articles, options.translatingIds, options.now),
     vocabList: mergeVocabList(server.vocabList, local.vocabList, options.deletedVocab),
@@ -98,6 +119,7 @@ export function mergeSyncState<A extends SyncArticleLike, V extends VocabItem>(
     fetchedHistory: mergeFetchedHistory(server.fetchedHistory, local.fetchedHistory),
     quizAnswers: mergeLocalFirst(server.quizAnswers, local.quizAnswers),
     builtinSrs: mergeBuiltinSrs(server.builtinSrs, local.builtinSrs),
+    ...(mergedListening !== undefined ? { builtinListeningSrs: mergedListening } : {}),
     geminiKey: mergeGeminiKey(server.geminiKey, local.geminiKey),
   };
 }

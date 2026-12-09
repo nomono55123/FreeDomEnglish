@@ -7,6 +7,7 @@ import {
   computeNextSrs,
   selectSrsQuizDeck,
   resolveClozePrompt,
+  resolveZhMeaningMask,
   mergeVocabCandidates,
   getQuizPoolStats,
   mergeBuiltinSrsMaps,
@@ -94,8 +95,8 @@ test('selectSrsQuizDeck enforces 60% due / 40% new ratio and backfills shortages
       intervalDays: 30,
       nextReviewAt: now + 5 * DAY_MS,
     }),
-    // Multi-word phrase -> must NOT appear in single-word quiz
-    makeCandidate('look up'),
+    // Invalid non-alphabetic entry -> must NOT appear
+    makeCandidate('12345'),
   ];
 
   const deck = selectSrsQuizDeck(pool, 10, now, fixedRng);
@@ -103,7 +104,7 @@ test('selectSrsQuizDeck enforces 60% due / 40% new ratio and backfills shortages
   assert.equal(deck.filter((c) => c.isTested).length, 6);
   assert.equal(deck.filter((c) => !c.isTested).length, 4);
   assert.ok(!deck.some((c) => c.word === 'futureword'));
-  assert.ok(!deck.some((c) => c.word === 'look up'));
+  assert.ok(!deck.some((c) => c.word === '12345'));
 
   // Only 2 due words available -> fills remaining 8 slots with fresh words
   const sparseDuePool = [
@@ -420,3 +421,202 @@ test('computeNextSrs stamps srsUpdatedAt on all three branches', () => {
     NOW
   );
 });
+
+import {
+  buildSpellingSegments,
+  cleanTypingTarget,
+  computeNextListeningSrs,
+  formatInlineBlankPreview,
+  getListeningPoolStats,
+  isEligibleListeningCandidate,
+  isEligibleQuizCandidate,
+  listeningStageToDays,
+  mergeBuiltinListeningSrsMaps,
+  preferIncomingListeningSrs,
+  selectListeningQuizDeck,
+} from '../src/lib/vocabSrs.ts';
+
+test('phrase spelling: eligibility, inflected phrase matching, segmented slots, and Option A per-word first-letter preview', () => {
+  assert.equal(isEligibleQuizCandidate(makeCandidate('look up')), true);
+  assert.equal(isEligibleQuizCandidate(makeCandidate('well-known')), true);
+  assert.equal(isEligibleQuizCandidate(makeCandidate('in spite of')), true);
+  assert.equal(isEligibleQuizCandidate(makeCandidate('123')), false);
+
+  const exactPhrase = resolveClozePrompt('look up', 'You can look up the word in a dictionary.');
+  assert.equal(exactPhrase.matchedInSentence, 'look up');
+  assert.equal(exactPhrase.expectedWord, 'look up');
+  assert.equal(exactPhrase.baseWordHint, undefined);
+  assert.equal(exactPhrase.sentenceBefore, 'You can ');
+  assert.equal(exactPhrase.sentenceAfter, ' the word in a dictionary.');
+
+  const inflectedPhrase = resolveClozePrompt('look up', 'She looked up the route before driving.');
+  assert.equal(inflectedPhrase.matchedInSentence, 'looked up');
+  assert.equal(inflectedPhrase.expectedWord, 'looked up');
+  assert.equal(inflectedPhrase.baseWordHint, 'look up');
+
+  const irregularPhrase = resolveClozePrompt('give up', 'He never gave up on his dream.');
+  assert.equal(irregularPhrase.matchedInSentence, 'gave up');
+  assert.equal(irregularPhrase.expectedWord, 'gave up');
+  assert.equal(irregularPhrase.baseWordHint, 'give up');
+
+  // Typing skips spaces / hyphens / apostrophes cleanly
+  assert.equal(cleanTypingTarget('look up'), 'lookup');
+  assert.equal(cleanTypingTarget('well-known'), 'wellknown');
+
+  const segments = buildSpellingSegments('look up');
+  assert.deepEqual(segments, [
+    { type: 'word', chars: ['l', 'o', 'o', 'k'], letterStartIndex: 0 },
+    { type: 'separator', char: ' ' },
+    { type: 'word', chars: ['u', 'p'], letterStartIndex: 4 },
+  ]);
+
+  // Option A: every word shows its first letter when unreached
+  assert.equal(formatInlineBlankPreview('look up', ''), 'l___ u_');
+  assert.equal(formatInlineBlankPreview('look up', 'lo'), 'lo__ u_');
+  assert.equal(formatInlineBlankPreview('look up', 'looku'), 'look u_');
+  assert.equal(formatInlineBlankPreview('look up', 'lookup'), 'look up');
+  assert.equal(formatInlineBlankPreview('well-known', ''), 'w___-k____');
+});
+
+test('listening SRS: independent stage progression (7->14->28->56->112->180) and 1-day reset', () => {
+  assert.equal(listeningStageToDays(0), 1);
+  assert.equal(listeningStageToDays(1), 7);
+  assert.equal(listeningStageToDays(2), 14);
+  assert.equal(listeningStageToDays(3), 28);
+  assert.equal(listeningStageToDays(4), 56);
+  assert.equal(listeningStageToDays(5), 112);
+  assert.equal(listeningStageToDays(6), 180);
+  assert.equal(listeningStageToDays(7), 180);
+
+  const s1 = computeNextListeningSrs(undefined, true, NOW);
+  assert.equal(s1.listening_stage, 1);
+  assert.equal(s1.listening_next_review_at, NOW + 7 * DAY_MS);
+  assert.equal(s1.listening_updated_at, NOW);
+
+  const s2 = computeNextListeningSrs(s1.listening_stage, true, NOW + 100);
+  assert.equal(s2.listening_stage, 2);
+  assert.equal(s2.listening_next_review_at, NOW + 100 + 14 * DAY_MS);
+
+  const reset = computeNextListeningSrs(s2.listening_stage, false, NOW + 200);
+  assert.equal(reset.listening_stage, 0);
+  assert.equal(reset.listening_next_review_at, NOW + 200 + DAY_MS);
+  assert.equal(reset.listening_updated_at, NOW + 200);
+});
+
+test('listening deck includes phrases and items without sentenceEn, scheduling independently from spelling', () => {
+  const fixedRng = () => 0.5;
+  const noSentencePhrase: QuizCandidate = {
+    key: 'in spite of',
+    word: 'in spite of',
+    meaning: '儘管',
+    wordForms: ['in spite of'],
+    sentenceEn: '',
+    sentenceZh: '',
+    source: 'user',
+    tags: ['user'],
+    // Spelling already scheduled 30d in the future, but Listening never tested!
+    isTested: true,
+    intervalDays: 30,
+    nextReviewAt: NOW + 30 * DAY_MS,
+  };
+  assert.equal(isEligibleQuizCandidate(noSentencePhrase), false);
+  assert.equal(isEligibleListeningCandidate(noSentencePhrase), true);
+
+  const futureListening: QuizCandidate = makeCandidate('futurelistening', {
+    listening_stage: 2,
+    listening_next_review_at: NOW + 10 * DAY_MS,
+  });
+  const dueListening: QuizCandidate = makeCandidate('duelistening', {
+    listening_stage: 0,
+    listening_next_review_at: NOW - 1000,
+  });
+
+  const stats = getListeningPoolStats([noSentencePhrase, futureListening, dueListening], NOW);
+  assert.equal(stats.totalEligible, 3);
+  assert.equal(stats.freshCount, 1);
+  assert.equal(stats.dueCount, 1);
+  assert.equal(stats.scheduledFutureCount, 1);
+
+  const deck = selectListeningQuizDeck([noSentencePhrase, futureListening, dueListening], 10, NOW, fixedRng, false);
+  assert.deepEqual(
+    deck.map((c) => c.word).sort(),
+    ['duelistening', 'in spite of']
+  );
+
+  // Free-practice override can pull future-scheduled items too
+  const freeDeck = selectListeningQuizDeck([noSentencePhrase, futureListening, dueListening], 10, NOW, fixedRng, true);
+  assert.equal(freeDeck.length, 3);
+});
+
+test('cross-device merge keeps spelling SRS and listening SRS independent', () => {
+  // Desktop recently answered spelling (wrong -> 1d at NOW+500); Mobile answered listening (stage 2 at NOW+900)
+  const desktopItem = vocab('look up', {
+    id: 'srv',
+    isTested: true,
+    intervalDays: 1,
+    nextReviewAt: NOW + DAY_MS,
+    srsUpdatedAt: NOW + 500,
+    listening_stage: 1,
+    listening_next_review_at: NOW + 7 * DAY_MS,
+    listening_updated_at: NOW + 100,
+  });
+  const mobileItem = vocab('look up', {
+    id: 'loc',
+    isTested: true,
+    intervalDays: 30,
+    nextReviewAt: NOW + 30 * DAY_MS,
+    srsUpdatedAt: NOW + 200,
+    listening_stage: 2,
+    listening_next_review_at: NOW + 14 * DAY_MS,
+    listening_updated_at: NOW + 900,
+  });
+
+  const merged = mergeVocabOnPull([desktopItem], [mobileItem], new Set());
+  assert.equal(merged.length, 1);
+  // Kept newer spelling from desktop
+  assert.equal(merged[0].intervalDays, 1);
+  assert.equal(merged[0].srsUpdatedAt, NOW + 500);
+  // Kept newer listening from mobile
+  assert.equal(merged[0].listening_stage, 2);
+  assert.equal(merged[0].listening_next_review_at, NOW + 14 * DAY_MS);
+  assert.equal(merged[0].listening_updated_at, NOW + 900);
+
+  // Also test mergeBuiltinListeningSrsMaps & preferIncomingListeningSrs
+  const lOld = { listening_stage: 1, listening_next_review_at: NOW + 7 * DAY_MS, listening_updated_at: 100 };
+  const lReset = { listening_stage: 0, listening_next_review_at: NOW + DAY_MS, listening_updated_at: 200 };
+  assert.equal(preferIncomingListeningSrs(lOld, lReset), true);
+  assert.deepEqual(mergeBuiltinListeningSrsMaps({ a: lOld }, { a: lReset }), { a: lReset });
+  assert.deepEqual(mergeBuiltinListeningSrsMaps({ a: lReset }, { a: lOld }), { a: lReset });
+});
+
+test('resolveZhMeaningMask masks matching meaning keywords and reports unmatched paraphrases safely', () => {
+  const exact = resolveZhMeaningMask(
+    '請在約定的時間範圍內授權支付給供應商。',
+    '授權；批准；核准'
+  );
+  assert.equal(exact.matched, true);
+  assert.deepEqual(exact.segments, [
+    { text: '請在約定的時間範圍內', masked: false },
+    { text: '授權', masked: true },
+    { text: '支付給供應商。', masked: false },
+  ]);
+
+  const stripped = resolveZhMeaningMask(
+    '這位員工因家裡突發狀況缺席會議。',
+    'adj. 缺席的；不在場的（常考）'
+  );
+  assert.equal(stripped.matched, true);
+  assert.equal(stripped.segments.some((s) => s.masked && s.text === '缺席'), true);
+
+  const paraphrase = resolveZhMeaningMask(
+    '公司需要將新的法規納入其營運程序。',
+    '吸收；接收（資訊、知識）'
+  );
+  assert.equal(paraphrase.matched, false);
+
+  const empty = resolveZhMeaningMask('', '測試');
+  assert.equal(empty.matched, false);
+  assert.deepEqual(empty.segments, []);
+});
+
+
