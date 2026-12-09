@@ -342,6 +342,12 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
         return;
       }
 
+      if ((e.key === 'Tab' || e.code === 'Tab') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleRevealHint();
+        return;
+      }
+
       const action = extractTypingKeyAction({
         code: e.code,
         key: e.key,
@@ -367,6 +373,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
     currentQuestion,
     handleAppendChar,
     handleBackspace,
+    handleRevealHint,
     handleNextQuestion,
     onSpeakText,
     activeSpeechRate,
@@ -584,15 +591,15 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
 
   const slotSizeClass = hasMultipleSegments
     ? longestWordLen >= 10
-      ? 'w-6 sm:w-7 h-8 sm:h-9 text-sm sm:text-base'
+      ? 'w-6 sm:w-7 h-8 sm:h-9 text-sm sm:text-base shrink-0'
       : longestWordLen >= 7
-      ? 'w-7 sm:w-8 h-9 sm:h-10 text-base sm:text-lg'
-      : 'w-7 sm:w-9 h-9 sm:h-11 text-lg sm:text-xl'
+      ? 'w-7 sm:w-8 h-9 sm:h-10 text-base sm:text-lg shrink-0'
+      : 'w-7 sm:w-9 h-9 sm:h-11 text-lg sm:text-xl shrink-0'
     : wordLen >= 12
-    ? 'flex-1 max-w-6 sm:max-w-7 h-8 sm:h-9 text-sm sm:text-base'
+    ? 'flex-1 min-w-0 max-w-6 sm:max-w-7 h-8 sm:h-9 text-sm sm:text-base'
     : wordLen >= 9
-    ? 'flex-1 max-w-7 sm:max-w-8 h-9 sm:h-10 text-base sm:text-lg'
-    : 'w-8 sm:w-9 h-10 sm:h-11 text-lg sm:text-xl';
+    ? 'flex-1 min-w-0 max-w-7 sm:max-w-8 h-9 sm:h-10 text-base sm:text-lg'
+    : 'w-8 sm:w-9 h-10 sm:h-11 text-lg sm:text-xl shrink-0';
   const slotGapClass = longestWordLen >= 10 ? 'gap-0.5' : longestWordLen >= 8 ? 'gap-1' : 'gap-1.5';
 
   return (
@@ -747,43 +754,49 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                         );
                       }
 
+                      const slotNodes = seg.chars.map((targetCh, idxInWord) => {
+                        const letterIdx = seg.letterStartIndex + idxInWord;
+                        const typedCh = typedInput[letterIdx];
+                        const hasTyped = typedCh !== undefined;
+                        const isCharRight =
+                          hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
+                        const isCurrentCursor = letterIdx === typedInput.length;
+
+                        let boxStyle = 'border-zinc-700 text-zinc-600';
+                        if (hasTyped) {
+                          boxStyle = isCharRight
+                            ? 'border-amber-300/80 text-white bg-zinc-900'
+                            : 'border-rose-500 text-rose-400 bg-rose-500/15';
+                        } else if (isCurrentCursor) {
+                          boxStyle = 'border-amber-400/70 text-zinc-500';
+                        }
+
+                        return (
+                          <span
+                            key={letterIdx}
+                            className={`${slotSizeClass} border-b-2 rounded-t-md flex items-center justify-center font-mono font-bold transition ${boxStyle}`}
+                          >
+                            {hasTyped ? (
+                              typedCh
+                            ) : idxInWord === 0 ? (
+                              <span className="text-zinc-500/50">{targetCh}</span>
+                            ) : (
+                              ''
+                            )}
+                          </span>
+                        );
+                      });
+
+                      if (!hasMultipleSegments) {
+                        return <React.Fragment key={`w-${segIdx}`}>{slotNodes}</React.Fragment>;
+                      }
+
                       return (
                         <span
                           key={`w-${segIdx}`}
-                          className={`inline-flex items-center ${hasMultipleSegments ? 'flex-nowrap' : 'contents'} ${slotGapClass}`}
+                          className={`inline-flex items-center flex-nowrap ${slotGapClass}`}
                         >
-                          {seg.chars.map((targetCh, idxInWord) => {
-                            const letterIdx = seg.letterStartIndex + idxInWord;
-                            const typedCh = typedInput[letterIdx];
-                            const hasTyped = typedCh !== undefined;
-                            const isCharRight =
-                              hasTyped && typedCh.toLowerCase() === targetCh.toLowerCase();
-                            const isCurrentCursor = letterIdx === typedInput.length;
-
-                            let boxStyle = 'border-zinc-700 text-zinc-600';
-                            if (hasTyped) {
-                              boxStyle = isCharRight
-                                ? 'border-amber-300/80 text-white bg-zinc-900'
-                                : 'border-rose-500 text-rose-400 bg-rose-500/15';
-                            } else if (isCurrentCursor) {
-                              boxStyle = 'border-amber-400/70 text-zinc-500';
-                            }
-
-                            return (
-                              <span
-                                key={letterIdx}
-                                className={`${slotSizeClass} border-b-2 rounded-t-md flex items-center justify-center font-mono font-bold transition ${boxStyle}`}
-                              >
-                                {hasTyped ? (
-                                  typedCh
-                                ) : idxInWord === 0 ? (
-                                  <span className="text-zinc-500/50">{targetCh}</span>
-                                ) : (
-                                  ''
-                                )}
-                              </span>
-                            );
-                          })}
+                          {slotNodes}
                         </span>
                       );
                     })}
@@ -794,12 +807,12 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                     )}
                   </div>
 
-                  {/* 電腦版提示按鈕（手機版改整合至下方純英鍵盤左下角，騰出水平空間給長單字） */}
+                  {/* 電腦版提示按鈕（支援 Tab 快捷鍵；手機版改整合至下方純英鍵盤左下角） */}
                   <button
                     type="button"
                     onClick={handleRevealHint}
-                    title="查看提示並標記需複習（明天再次出現）"
-                    className={`hidden md:flex shrink-0 h-[52px] px-3.5 rounded-2xl border text-sm font-medium items-center gap-1 transition cursor-pointer ${
+                    title="查看提示（快捷鍵 Tab），標記為明天再次複習"
+                    className={`hidden md:flex shrink-0 h-[52px] px-3.5 rounded-2xl border text-sm font-medium items-center gap-1.5 transition cursor-pointer ${
                       usedHint
                         ? 'bg-amber-400/20 border-amber-400/60 text-amber-200'
                         : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
@@ -807,6 +820,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   >
                     <Lightbulb className="w-4 h-4 text-amber-300" />
                     <span>提示</span>
+                    <kbd className="text-[11px] font-mono text-zinc-400">Tab</kbd>
                   </button>
                 </div>
 
@@ -828,7 +842,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   </div>
                 ) : (
                   <p className="hidden md:block text-[11px] text-zinc-500 text-center">
-                    直接用實體鍵盤輸入（開著中文輸入法也能直接打英文）· 紅字可按 Backspace 修改
+                    直接用實體鍵盤輸入（開著中文輸入法也能直接打英文）· 按 Tab 看提示 · 紅字可按 Backspace 修改
                   </p>
                 )}
               </div>

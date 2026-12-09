@@ -558,6 +558,100 @@ export function resolveClozePrompt(
   };
 }
 
+export interface ZhClozeSegment {
+  text: string;
+  masked: boolean;
+}
+
+export interface ZhClozeMask {
+  matched: boolean;
+  segments: ZhClozeSegment[];
+}
+
+/**
+ * 嘗試從釋義 meaning 中抽取 2 字以上中文關鍵詞，並在中文例句 sentenceZh 內遮罩對應片段。
+ * - 若有對應子字串，回傳 matched=true 與分段（供盲聽階段顯示 [＿＿] 遮罩、揭曉階段高亮）。
+ * - 若屬於意譯句子（字面完全比對不到），回傳 matched=false（由 UI 決定整句遮蓋避免爆雷）。
+ */
+export function resolveZhMeaningMask(sentenceZh: string, meaning: string): ZhClozeMask {
+  const sent = (sentenceZh || '').trim();
+  if (!sent) {
+    return { matched: false, segments: [] };
+  }
+
+  const rawParts = (meaning || '')
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/\b(?:n|v|adj|adv|prep|conj|pron|int|vt|vi)\.\s*/gi, '')
+    .split(/[;；、,，/／\s。…]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const termSet = new Set<string>();
+  for (const part of rawParts) {
+    if (/^[\u4e00-\u9fff]+$/.test(part) && part.length >= 2) {
+      termSet.add(part);
+      const stripped = part.replace(/(?:性的|的|地|了|著|過|起來|下去)$/g, '');
+      if (stripped.length >= 2) termSet.add(stripped);
+    } else if (part.length >= 2 && /[\u4e00-\u9fff]/.test(part)) {
+      const zhChunks = part.match(/[\u4e00-\u9fff]{2,}/g) || [];
+      for (const chunk of zhChunks) {
+        termSet.add(chunk);
+        const stripped = chunk.replace(/(?:性的|的|地|了|著|過|起來|下去)$/g, '');
+        if (stripped.length >= 2) termSet.add(stripped);
+      }
+    }
+  }
+
+  const terms = Array.from(termSet).sort((a, b) => b.length - a.length);
+  if (terms.length === 0) {
+    return { matched: false, segments: [{ text: sent, masked: false }] };
+  }
+
+  const occupied = new Array<boolean>(sent.length).fill(false);
+  const ranges: { start: number; end: number }[] = [];
+
+  for (const term of terms) {
+    let searchFrom = 0;
+    while (searchFrom < sent.length) {
+      const idx = sent.indexOf(term, searchFrom);
+      if (idx === -1) break;
+      const end = idx + term.length;
+      let overlaps = false;
+      for (let i = idx; i < end; i++) {
+        if (occupied[i]) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        for (let i = idx; i < end; i++) occupied[i] = true;
+        ranges.push({ start: idx, end });
+      }
+      searchFrom = idx + Math.max(1, term.length);
+    }
+  }
+
+  if (ranges.length === 0) {
+    return { matched: false, segments: [{ text: sent, masked: false }] };
+  }
+
+  ranges.sort((a, b) => a.start - b.start);
+  const segments: ZhClozeSegment[] = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start > cursor) {
+      segments.push({ text: sent.slice(cursor, r.start), masked: false });
+    }
+    segments.push({ text: sent.slice(r.start, r.end), masked: true });
+    cursor = r.end;
+  }
+  if (cursor < sent.length) {
+    segments.push({ text: sent.slice(cursor), masked: false });
+  }
+
+  return { matched: true, segments };
+}
+
 export function mergeVocabCandidates(
   mode: VocabPracticeMode,
   userVocab: VocabItem[],

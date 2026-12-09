@@ -25,6 +25,7 @@ import {
   mergeVocabCandidates,
   normalizeVocabTermKey,
   resolveClozePrompt,
+  resolveZhMeaningMask,
   selectListeningQuizDeck,
   type BuiltinVocabEntry,
   type ListeningSrsRecord,
@@ -36,10 +37,9 @@ import {
 type AudioQuizStatus = 'idle' | 'playing' | 'paused';
 type FlashPhase = 'setup' | 'active' | 'summary';
 type CardStage = 'blind' | 'revealed';
-type ListeningSpeed = 0.8 | 1.0 | 1.2;
 
 const MAX_MANUAL_BLIND_REPLAYS = 3; // 進題自動播 1 次 ＋ 額外手動重播最多 3 次 = 共聽 4 次
-const LISTENING_SPEEDS: readonly ListeningSpeed[] = [0.8, 1.0, 1.2];
+const FIXED_LISTENING_RATE = 0.75; // 固定 0.75x 慢速，降低盲聽挫折感
 
 const MODE_OPTIONS: { id: VocabPracticeMode; label: string; desc: string }[] = [
   { id: 'user', label: '僅自建生字', desc: '聽練你從文章收藏的單字與片語' },
@@ -139,9 +139,6 @@ export function AudioQuiz({
   const [failedInRoundKeys, setFailedInRoundKeys] = useState<Set<string>>(() => new Set());
   const [passedCount, setPassedCount] = useState<number>(0);
   const [flashResults, setFlashResults] = useState<ListeningResultItem[]>([]);
-  const [listeningRate, setListeningRate] = useState<ListeningSpeed>(1.0);
-  const listeningRateRef = useRef<ListeningSpeed>(1.0);
-  listeningRateRef.current = listeningRate;
 
   // ====== 免看螢幕隨堂考 / 口袋模式狀態 ======
   const [status, setStatus] = useState<AudioQuizStatus>('idle');
@@ -336,14 +333,13 @@ export function AudioQuiz({
       posRef.current = i;
       setIndex(i);
       const item = round[i];
-      const rate = listeningRateRef.current;
-      await speakText(item.word, 'en-US', sessionId, rate);
+      await speakText(item.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
       if (!(await quizWaitMs(600, sessionId))) return;
       if ((item.sentenceEn || '').trim()) {
-        await speakText(item.sentenceEn, 'en-US', sessionId, rate);
+        await speakText(item.sentenceEn, 'en-US', sessionId, FIXED_LISTENING_RATE);
         if (!(await quizWaitMs(1800, sessionId))) return;
       }
-      await speakText(item.meaning, 'zh-TW', sessionId, rate);
+      await speakText(item.meaning, 'zh-TW', sessionId, FIXED_LISTENING_RATE);
       if (!(await quizWaitMs(1000, sessionId))) return;
     }
 
@@ -377,9 +373,36 @@ export function AudioQuiz({
     showToast('☀️ 已退出省電防誤觸模式');
   };
 
-  // ====== 兩段式盲聽翻卡：直接在使用者點擊流程內觸發播音（確保 iOS Safari 解鎖） ======
-  const playCandidateAudio = useCallback(
-    (candidate: QuizCandidate, rateOverride?: ListeningSpeed) => {
+  // ====== 兩段式盲聽翻卡：進題與重播固定 0.75x 先念目標單字／片語 → 短停 → 英文原句（不播中文） ======
+  const playCandidateSequence = useCallback(
+    async (candidate: QuizCandidate) => {
+      stopArticle();
+      if (statusRef.current === 'playing') {
+        resetQuiz();
+      }
+      const sessionId = ++playSessionRef.current;
+      const term = (candidate.word || '').trim();
+      const sentence = (candidate.sentenceEn || '').trim();
+      if (!term && !sentence) return;
+
+      if (term) {
+        await speakText(term, 'en-US', sessionId, FIXED_LISTENING_RATE);
+      }
+      if (playSessionRef.current !== sessionId) return;
+
+      if (sentence && sentence.toLowerCase() !== term.toLowerCase()) {
+        const stillActive = await new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(playSessionRef.current === sessionId), 450);
+        });
+        if (!stillActive) return;
+        await speakText(sentence, 'en-US', sessionId, FIXED_LISTENING_RATE);
+      }
+    },
+    [stopArticle, resetQuiz, playSessionRef, speakText]
+  );
+
+  const playRevealAudio = useCallback(
+    (candidate: QuizCandidate) => {
       stopArticle();
       if (statusRef.current === 'playing') {
         resetQuiz();
@@ -387,7 +410,7 @@ export function AudioQuiz({
       const { text } = getAudioTextForCandidate(candidate);
       if (!text) return;
       const sessionId = ++playSessionRef.current;
-      speakText(text, 'en-US', sessionId, rateOverride ?? listeningRateRef.current);
+      speakText(text, 'en-US', sessionId, FIXED_LISTENING_RATE);
     },
     [stopArticle, resetQuiz, playSessionRef, speakText]
   );
@@ -417,8 +440,8 @@ export function AudioQuiz({
     setFlashResults([]);
     setFlashPhase('active');
 
-    // 直接於 click handler 觸發第一題自動播放
-    playCandidateAudio(selected[0]);
+    // 直接於 click handler 觸發第一題自動播放（單字 → 原句）
+    void playCandidateSequence(selected[0]);
   };
 
   const handleExitFlashcard = () => {
@@ -434,8 +457,8 @@ export function AudioQuiz({
     if (!currentCard || cardStage !== 'blind') return;
     if (manualReplaysUsed >= MAX_MANUAL_BLIND_REPLAYS) return;
     setManualReplaysUsed((c) => c + 1);
-    playCandidateAudio(currentCard);
-  }, [currentCard, cardStage, manualReplaysUsed, playCandidateAudio]);
+    void playCandidateSequence(currentCard);
+  }, [currentCard, cardStage, manualReplaysUsed, playCandidateSequence]);
 
   const handleRevealCard = useCallback(() => {
     if (!currentCard || cardStage !== 'blind') return;
@@ -491,7 +514,7 @@ export function AudioQuiz({
         setCardStage('blind');
         setManualReplaysUsed(0);
         // 按完直接切下一題並於點擊上下文內自動播音（iOS Safari 不會靜音擋掉）
-        playCandidateAudio(nextCard);
+        void playCandidateSequence(nextCard);
       } else {
         endSpeechSession(playSessionRef);
         setCardStage('blind');
@@ -506,7 +529,7 @@ export function AudioQuiz({
       onRecordListeningAnswer,
       flashDeck,
       flashIdx,
-      playCandidateAudio,
+      playCandidateSequence,
       playSessionRef,
     ]
   );
@@ -534,7 +557,7 @@ export function AudioQuiz({
       } else {
         if (e.code === 'KeyR' || e.key.toLowerCase() === 'r') {
           e.preventDefault();
-          playCandidateAudio(currentCard);
+          playRevealAudio(currentCard);
         } else if (e.key === '1' || e.code === 'ArrowLeft') {
           e.preventDefault();
           handleGradeCard(false);
@@ -553,7 +576,7 @@ export function AudioQuiz({
     cardStage,
     handleManualBlindReplay,
     handleRevealCard,
-    playCandidateAudio,
+    playRevealAudio,
     handleGradeCard,
   ]);
 
@@ -570,6 +593,11 @@ export function AudioQuiz({
       currentCard.sentenceEn,
       currentCard.wordForms
     );
+  }, [currentCard]);
+
+  const zhMask = useMemo(() => {
+    if (!currentCard) return { matched: false, segments: [] };
+    return resolveZhMeaningMask(currentCard.sentenceZh, currentCard.meaning);
   }, [currentCard]);
 
   const pocketOverlay = pocket
@@ -668,31 +696,6 @@ export function AudioQuiz({
     </div>
   );
 
-  const renderSpeedSelector = (compact = false) => (
-    <div
-      aria-label="聽力語速切換"
-      className="inline-flex items-center rounded-full bg-zinc-900 border border-zinc-800 p-0.5 shrink-0"
-    >
-      {LISTENING_SPEEDS.map((r) => (
-        <button
-          key={r}
-          type="button"
-          onClick={() => setListeningRate(r)}
-          aria-pressed={listeningRate === r}
-          className={`${
-            compact ? 'text-[11px] px-2 py-0.5' : 'text-xs px-2.5 py-1'
-          } rounded-full transition cursor-pointer ${
-            listeningRate === r
-              ? 'bg-amber-300 text-zinc-950 font-semibold'
-              : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          {r.toFixed(1)}x
-        </button>
-      ))}
-    </div>
-  );
-
   // ====== 視圖 A：聽力設定頁（含免看螢幕／口袋入口） ======
   if (flashPhase === 'setup') {
     const firstTryFutureSummaryCount = Object.keys(builtinListeningSrs).length;
@@ -701,7 +704,7 @@ export function AudioQuiz({
       <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-5">
         {pocketOverlay}
 
-        {/* 頂部功能列：保留「免看螢幕」與「口袋」模式 ＋ 語速切換 */}
+        {/* 頂部功能列：保留「免看螢幕」與「口袋」模式 ＋ 固定 0.75x 慢速標示 */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Headphones className="w-5 h-5 text-amber-300" />
@@ -714,10 +717,9 @@ export function AudioQuiz({
 
         <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl px-4 py-3 flex items-center justify-between gap-2 flex-wrap">
           {renderHandsFreeControls(false)}
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-zinc-400">語速</span>
-            {renderSpeedSelector(false)}
-          </div>
+          <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-amber-300/90 font-medium">
+            語速固定 0.75x
+          </span>
         </div>
 
         {status !== 'idle' && (
@@ -853,9 +855,9 @@ export function AudioQuiz({
         </div>
 
         <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-xs text-zinc-400 space-y-1.5 leading-relaxed">
-          <div className="text-zinc-200 font-medium">兩段式盲聽翻卡說明</div>
-          <p>• 盲聽階段預設遮住文字，進題自動播原句 1 次（無原句播單字／片語），點卡片可再手動重播最多 3 次（共聽 4 次）。</p>
-          <p>• 按「看答案」顯示完整原句與中文後才可評分；選「沒聽懂 / 假懂」會重置為明天複習並塞回本輪尾端重聽一次。</p>
+          <div className="text-zinc-200 font-medium">兩段式語境盲聽說明</div>
+          <p>• 固定 0.75x 慢速，進題自動先播「目標字詞 → 完整英文原句」，點卡片可再手動重播最多 3 次（共聽 4 次，全程不播中文）。</p>
+          <p>• 盲聽卡片會顯示挖空後的中英文語境句，先蓋住目標字詞避免直接看字猜題；按「看答案」亮出原句與中文後才可評分。</p>
         </div>
       </div>
     );
@@ -927,10 +929,10 @@ export function AudioQuiz({
     );
   }
 
-  // ====== 視圖 C：兩段式盲聽翻卡作答畫面 ======
+  // ====== 視圖 C：兩段式盲聽翻卡作答畫面（對齊拼字卡視覺配置：上中文遮目標詞 + 下英文固定挖空） ======
   if (!currentCard) return null;
 
-  const { usedSentence } = getAudioTextForCandidate(currentCard);
+  const hasSentenceEn = Boolean((currentCard.sentenceEn || '').trim());
   const totalUnique = initialDeckCount || flashDeck.length || 1;
   const progressPct = Math.min(100, (passedCount / totalUnique) * 100);
   const isRetryRound = failedInRoundKeys.has(currentCard.key);
@@ -946,7 +948,7 @@ export function AudioQuiz({
     <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-950 select-none">
       {pocketOverlay}
 
-      {/* 頂部控制列：進度條（例 3/15） ＋ 語速切換（0.8x/1.0x/1.2x） ＋ 免看螢幕／口袋模式 */}
+      {/* 頂部控制列：進度條（例 3/15） ＋ 固定 0.75x 標示 ＋ 免看螢幕／口袋模式 */}
       <div className="shrink-0 max-w-2xl w-full mx-auto px-4 pt-3 pb-2 space-y-2 border-b border-zinc-900">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
@@ -989,8 +991,10 @@ export function AudioQuiz({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {renderSpeedSelector(true)}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-amber-300/90 font-medium">
+              0.75x
+            </span>
             {renderHandsFreeControls(true)}
           </div>
         </div>
@@ -1003,96 +1007,238 @@ export function AudioQuiz({
         </div>
       </div>
 
-      {/* 置中大卡片區 */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col justify-center">
+      {/* 置中卡片區（上中文語境、下英文挖空，對齊拼字卡手感） */}
+      <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col justify-center">
         <div className="max-w-2xl w-full mx-auto">
           {cardStage === 'blind' ? (
             <button
               type="button"
               onClick={handleManualBlindReplay}
               disabled={remainingManualReplays <= 0}
-              aria-label="重播音訊"
-              className={`w-full min-h-[280px] sm:min-h-[340px] rounded-3xl border p-6 sm:p-8 flex flex-col items-center justify-center text-center gap-5 transition ${
+              aria-label="重播目標單字與英文原句"
+              className={`w-full text-left rounded-3xl border p-4 sm:p-7 space-y-4 transition ${
                 remainingManualReplays > 0
-                  ? 'bg-zinc-900/90 border-zinc-800 hover:border-amber-400/50 active:scale-[0.99] cursor-pointer'
-                  : 'bg-zinc-900/50 border-zinc-800/70 opacity-85 cursor-default'
+                  ? 'bg-zinc-900/90 border-zinc-800 hover:border-amber-400/50 active:scale-[0.995] cursor-pointer'
+                  : 'bg-zinc-900/60 border-zinc-800/70 opacity-90 cursor-default'
               }`}
             >
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
-                  {currentCard.source === 'user'
-                    ? '自建生字'
-                    : currentCard.tags.includes('ngsl')
-                    ? 'NGSL'
-                    : 'TOEIC'}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
-                  {isPhrase ? '片語' : '單字'}
-                </span>
-              </div>
-
-              <div
-                className={`w-20 h-20 rounded-full flex items-center justify-center border ${
-                  remainingManualReplays > 0
-                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
-                    : 'bg-zinc-800/80 border-zinc-700 text-zinc-500'
-                }`}
-              >
-                <Volume2 className="w-10 h-10" />
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-lg sm:text-xl font-bold text-white">
-                  盲聽理解測試（文字已隱藏）
+              {/* 頂部詞庫標籤 ＋ 盲聽重播計數條 */}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                    {currentCard.source === 'user'
+                      ? '自建生字'
+                      : currentCard.tags.includes('ngsl')
+                      ? 'NGSL'
+                      : 'TOEIC'}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                    {isPhrase ? '片語' : '單字'}
+                  </span>
                 </div>
-                <p className="text-xs sm:text-sm text-zinc-400">
-                  進題已自動播放{usedSentence ? '完整原句' : '目標字詞'} 1 次 · 語速{' '}
-                  <span className="text-amber-300 font-medium">{listeningRate.toFixed(1)}x</span>
-                </p>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
+                    remainingManualReplays > 0
+                      ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  {remainingManualReplays > 0
+                    ? `點卡片重聽（剩 ${remainingManualReplays} / ${MAX_MANUAL_BLIND_REPLAYS} 次）`
+                    : `已聽 ${1 + manualReplaysUsed} / 4 次（請看答案）`}
+                </span>
               </div>
 
-              <div
-                className={`px-4 py-2 rounded-full text-xs font-medium border ${
-                  remainingManualReplays > 0
-                    ? 'bg-zinc-950 border-amber-400/40 text-amber-200'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                }`}
-              >
-                {remainingManualReplays > 0
-                  ? `點擊卡片重播（還可重播 ${remainingManualReplays} / ${MAX_MANUAL_BLIND_REPLAYS} 次）`
-                  : `已達盲聽上限（${1 + manualReplaysUsed} / 4 次），請按下方「看答案」`}
+              {/* 上區：中文語境（目標詞已遮罩；意譯整句暫模糊防爆雷；單字黃字釋義隱藏） */}
+              <div className="space-y-1.5">
+                {currentCard.sentenceZh ? (
+                  zhMask.matched ? (
+                    <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
+                      {zhMask.segments.map((seg, idx) =>
+                        seg.masked ? (
+                          <span
+                            key={idx}
+                            aria-label="遮住的中文目標詞"
+                            className="inline-flex items-center justify-center min-w-[3.2rem] mx-1 px-2 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300/80 text-sm align-baseline"
+                          >
+                            ＿＿
+                          </span>
+                        ) : (
+                          <span key={idx}>{seg.text}</span>
+                        )
+                      )}
+                    </p>
+                  ) : (
+                    <div className="relative rounded-xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-3 overflow-hidden">
+                      <p
+                        aria-hidden="true"
+                        className="text-base sm:text-xl font-semibold text-zinc-200 leading-relaxed blur-[6px] opacity-30 select-none pointer-events-none"
+                      >
+                        {currentCard.sentenceZh}
+                      </p>
+                      <div className="absolute inset-0 flex items-center justify-center px-3 text-center">
+                        <span className="text-xs text-zinc-300 bg-zinc-900/90 border border-zinc-700/80 rounded-full px-3 py-1">
+                          中文為意譯已暫時遮蓋防爆雷（按看答案顯示）
+                        </span>
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <p className="text-xs sm:text-sm text-zinc-500">
+                    （無中文例句，請專注聽英文發音）
+                  </p>
+                )}
+              </div>
+
+              {/* 中區：英文語境例句（目標字固定寬度膠囊挖空、不暗示字母長度或首字母） */}
+              <div className="border-t border-zinc-800/80 pt-3.5 sm:pt-4">
+                {hasSentenceEn ? (
+                  highlightedReveal?.matchedInSentence ? (
+                    <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+                      <span>{highlightedReveal.sentenceBefore}</span>
+                      <span
+                        aria-label="英文聽力填空位置"
+                        className="inline-flex items-center justify-center gap-1 mx-1.5 px-3 py-0.5 min-w-[5.5rem] rounded-xl bg-amber-400/15 border border-amber-400/45 text-amber-200 font-mono text-sm sm:text-lg align-baseline"
+                      >
+                        <Headphones className="w-3.5 h-3.5 shrink-0" />
+                        <span>＿＿＿＿</span>
+                      </span>
+                      <span>{highlightedReveal.sentenceAfter}</span>
+                    </p>
+                  ) : (
+                    <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-xs sm:text-sm text-zinc-400 flex items-center gap-2">
+                      <Volume2 className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>盲聽完整英文原句中（按「看答案」揭曉文字）</span>
+                    </div>
+                  )
+                ) : (
+                  <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-xs sm:text-sm text-zinc-400 flex items-center gap-2">
+                    <Volume2 className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>此筆無附帶例句，已播放目標單字／片語本身</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-[11px] text-zinc-500 pt-0.5 flex items-center justify-between gap-2 flex-wrap">
+                <span>
+                  {hasSentenceEn
+                    ? '進題自動播「目標字 → 英文原句」· 固定 0.75x'
+                    : '進題自動播目標字詞 · 固定 0.75x'}
+                </span>
+                <span className="text-zinc-400">
+                  {remainingManualReplays > 0 ? '點擊卡片任意處再聽一次' : '按下方「看答案」對答案'}
+                </span>
               </div>
             </button>
           ) : (
-            <div className="w-full min-h-[280px] sm:min-h-[340px] rounded-3xl border border-amber-400/40 bg-zinc-900/95 p-5 sm:p-7 flex flex-col justify-between gap-4">
-              {/* 上區：目標單字／片語 + 音標 + 加入生字庫 */}
-              <div className="flex items-start justify-between gap-3 flex-wrap border-b border-zinc-800/80 pb-3.5">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-2xl sm:text-3xl font-bold text-white break-words">
-                      {currentCard.word}
+            <div className="w-full rounded-3xl border border-amber-400/40 bg-zinc-900/95 p-4 sm:p-7 space-y-4">
+              {/* 上區（與盲聽段對齊）：完整中文例句亮出高亮目標詞 ＋ 黃字完整釋義 */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-1">
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                      {currentCard.source === 'user'
+                        ? '自建生字'
+                        : currentCard.tags.includes('ngsl')
+                        ? 'NGSL'
+                        : 'TOEIC'}
                     </span>
-                    {currentCard.phonetic && (
-                      <span className="text-xs text-zinc-400 font-mono">
-                        {currentCard.phonetic}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopArticle();
-                        const sessionId = ++playSessionRef.current;
-                        speakText(currentCard.word, 'en-US', sessionId, listeningRate);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 cursor-pointer"
-                      aria-label="播放目標字詞發音"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
+                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                      {isPhrase ? '片語' : '單字'}
+                    </span>
                   </div>
-                  <div className="text-sm sm:text-base font-medium text-amber-300">
-                    {currentCard.meaning}
-                  </div>
+                  <span className="text-[11px] text-emerald-300/90 font-medium">
+                    已揭曉 · 請誠實評估剛盲聽是否聽懂
+                  </span>
+                </div>
+
+                {currentCard.sentenceZh && (
+                  <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
+                    {zhMask.matched
+                      ? zhMask.segments.map((seg, idx) =>
+                          seg.masked ? (
+                            <span
+                              key={idx}
+                              className="inline-block mx-0.5 px-1.5 py-0.5 rounded-md bg-amber-400/20 text-amber-200 font-bold"
+                            >
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <span key={idx}>{seg.text}</span>
+                          )
+                        )
+                      : currentCard.sentenceZh}
+                  </p>
+                )}
+
+                <div className="text-sm sm:text-base font-medium text-amber-300 leading-relaxed">
+                  {currentCard.meaning}
+                </div>
+              </div>
+
+              {/* 中區：點擊英文原句不限次數重聽（目標單字／片語亮綠高亮膠囊） */}
+              <div className="border-t border-zinc-800/80 pt-3.5 sm:pt-4">
+                {hasSentenceEn ? (
+                  <button
+                    type="button"
+                    onClick={() => playRevealAudio(currentCard)}
+                    className="w-full text-left rounded-2xl bg-zinc-950/90 hover:bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 p-3.5 sm:p-4 space-y-2 transition cursor-pointer"
+                  >
+                    <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+                      {highlightedReveal?.matchedInSentence ? (
+                        <>
+                          <span>{highlightedReveal.sentenceBefore}</span>
+                          <span className="inline-block px-2 py-0.5 mx-0.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
+                            {highlightedReveal.matchedInSentence}
+                          </span>
+                          <span>{highlightedReveal.sentenceAfter}</span>
+                        </>
+                      ) : (
+                        <span>{currentCard.sentenceEn}</span>
+                      )}
+                    </p>
+                    <div className="text-[11px] text-amber-300/90 inline-flex items-center gap-1 font-medium">
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>點擊原句重聽（不限次數 · 0.75x）</span>
+                    </div>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => playRevealAudio(currentCard)}
+                    className="w-full text-left rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-amber-400/40 p-3.5 text-xs text-zinc-400 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>此筆無附帶例句（重聽目標字詞 · 0.75x）</span>
+                    <span className="text-amber-300 inline-flex items-center gap-1 shrink-0">
+                      <Volume2 className="w-3.5 h-3.5" /> 重聽
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* 下區：目標單字／片語單獨播音膠囊 ＋ 一鍵收入自建生字庫 */}
+              <div className="border-t border-zinc-800/80 pt-3 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopArticle();
+                      const sessionId = ++playSessionRef.current;
+                      speakText(currentCard.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-base sm:text-lg inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
+                    aria-label="播放目標字詞發音"
+                  >
+                    <span>{currentCard.word}</span>
+                    <Volume2 className="w-4 h-4 text-amber-300" />
+                  </button>
+                  {currentCard.phonetic && (
+                    <span className="text-xs text-zinc-400 font-mono">
+                      {currentCard.phonetic}
+                    </span>
+                  )}
                 </div>
 
                 <button
@@ -1117,55 +1263,6 @@ export function AudioQuiz({
                     </>
                   )}
                 </button>
-              </div>
-
-              {/* 中區：點擊句子不限次數重聽（目標單字／片語高亮） */}
-              {(currentCard.sentenceEn || '').trim() ? (
-                <button
-                  type="button"
-                  onClick={() => playCandidateAudio(currentCard)}
-                  className="w-full text-left rounded-2xl bg-zinc-950/90 hover:bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 p-4 space-y-2 transition cursor-pointer"
-                >
-                  <div className="flex items-center justify-between text-[11px] text-amber-300/90">
-                    <span className="inline-flex items-center gap-1 font-medium">
-                      <Volume2 className="w-3.5 h-3.5" />
-                      點擊原句重聽（不限次數 · {listeningRate.toFixed(1)}x）
-                    </span>
-                  </div>
-                  <p className="text-base sm:text-xl text-zinc-100 leading-relaxed font-medium">
-                    {highlightedReveal?.matchedInSentence ? (
-                      <>
-                        <span>{highlightedReveal.sentenceBefore}</span>
-                        <span className="inline-block px-1.5 py-0.5 mx-0.5 rounded-lg bg-amber-400/20 border border-amber-400/50 text-amber-200 font-bold">
-                          {highlightedReveal.matchedInSentence}
-                        </span>
-                        <span>{highlightedReveal.sentenceAfter}</span>
-                      </>
-                    ) : (
-                      <span>{currentCard.sentenceEn}</span>
-                    )}
-                  </p>
-                  {currentCard.sentenceZh && (
-                    <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed pt-1 border-t border-zinc-800/70">
-                      {currentCard.sentenceZh}
-                    </p>
-                  )}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => playCandidateAudio(currentCard)}
-                  className="w-full text-left rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-amber-400/40 p-4 text-xs text-zinc-400 flex items-center justify-between cursor-pointer"
-                >
-                  <span>此筆資料無附帶例句（已播放目標單字／片語本身）</span>
-                  <span className="text-amber-300 inline-flex items-center gap-1 shrink-0">
-                    <Volume2 className="w-3.5 h-3.5" /> 重聽
-                  </span>
-                </button>
-              )}
-
-              <div className="text-[11px] text-zinc-500 text-center">
-                請誠實自評「剛剛盲聽不看字時是否真的聽懂」
               </div>
             </div>
           )}

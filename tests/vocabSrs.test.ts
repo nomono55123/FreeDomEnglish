@@ -7,6 +7,7 @@ import {
   computeNextSrs,
   selectSrsQuizDeck,
   resolveClozePrompt,
+  resolveZhMeaningMask,
   mergeVocabCandidates,
   getQuizPoolStats,
   mergeBuiltinSrsMaps,
@@ -587,4 +588,35 @@ test('cross-device merge keeps spelling SRS and listening SRS independent', () =
   assert.deepEqual(mergeBuiltinListeningSrsMaps({ a: lOld }, { a: lReset }), { a: lReset });
   assert.deepEqual(mergeBuiltinListeningSrsMaps({ a: lReset }, { a: lOld }), { a: lReset });
 });
+
+test('resolveZhMeaningMask masks matching meaning keywords and reports unmatched paraphrases safely', () => {
+  const exact = resolveZhMeaningMask(
+    '請在約定的時間範圍內授權支付給供應商。',
+    '授權；批准；核准'
+  );
+  assert.equal(exact.matched, true);
+  assert.deepEqual(exact.segments, [
+    { text: '請在約定的時間範圍內', masked: false },
+    { text: '授權', masked: true },
+    { text: '支付給供應商。', masked: false },
+  ]);
+
+  const stripped = resolveZhMeaningMask(
+    '這位員工因家裡突發狀況缺席會議。',
+    'adj. 缺席的；不在場的（常考）'
+  );
+  assert.equal(stripped.matched, true);
+  assert.equal(stripped.segments.some((s) => s.masked && s.text === '缺席'), true);
+
+  const paraphrase = resolveZhMeaningMask(
+    '公司需要將新的法規納入其營運程序。',
+    '吸收；接收（資訊、知識）'
+  );
+  assert.equal(paraphrase.matched, false);
+
+  const empty = resolveZhMeaningMask('', '測試');
+  assert.equal(empty.matched, false);
+  assert.deepEqual(empty.segments, []);
+});
+
 
