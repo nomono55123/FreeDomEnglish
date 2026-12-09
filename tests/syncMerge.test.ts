@@ -179,3 +179,15 @@ test('articles: expired unstarred ones are pruned after the merge', () => {
   );
   assert.deepEqual(merged.articles.map((a) => a.id), ['fresh', 'starred']);
 });
+
+test('builtinListeningSrs: the later listening answer wins independently of builtinSrs', () => {
+  const lOld = { listening_stage: 2, listening_next_review_at: 9000, listening_updated_at: 100 };
+  const lReset = { listening_stage: 0, listening_next_review_at: 2000, listening_updated_at: 300 };
+  const merged = mergeSyncState(
+    state({ builtinListeningSrs: { x: lReset, y: lOld } }),
+    state({ builtinListeningSrs: { x: lOld, y: lReset } }),
+    opts()
+  );
+  assert.deepEqual(merged.builtinListeningSrs, { x: lReset, y: lReset });
+});
+

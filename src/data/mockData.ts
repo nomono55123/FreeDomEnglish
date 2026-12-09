@@ -35,6 +35,9 @@ export interface VocabItem {
   intervalDays?: number;
   nextReviewAt?: number;
   srsUpdatedAt?: number;
+  listening_stage?: number;
+  listening_next_review_at?: number;
+  listening_updated_at?: number;
 }
 
 export const INITIAL_ARTICLES: Article[] = [
