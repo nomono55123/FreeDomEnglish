@@ -59,6 +59,12 @@ import {
   resolveVoicePreference,
 } from './lib/speechVoice';
 import {
+  SPEECH_WARMUP_DELAY_MS,
+  cancelSpeechIfBusy,
+  computePreSpeakDelayMs,
+  triggerSilentAudioWarmup,
+} from './lib/speechWarmup';
+import {
   mergeArticles,
   mergeBuiltinListeningSrs,
   mergeBuiltinSrs,
@@ -538,6 +544,8 @@ export default function App() {
   preferredZhVoiceRef.current = preferredZhVoice;
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
+  const speechAttemptRef = useRef<number>(0);
+  const lastAudioActiveAtRef = useRef<number>(0);
   const articleSequenceRef = useRef<boolean>(false);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const isLookupOpenRef = useRef<boolean>(false);
@@ -1087,28 +1095,69 @@ export default function App() {
     rateOverride?: number
   ): Promise<void> => {
     return new Promise((resolve) => {
-      if (!text.trim() || playSessionRef.current !== sessionId) {
+      if (
+        !text.trim() ||
+        playSessionRef.current !== sessionId ||
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window)
+      ) {
         resolve();
         return;
       }
 
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang;
-      utterance.rate = rateOverride ?? speechRate;
+      const attemptId = ++speechAttemptRef.current;
+      const synth = window.speechSynthesis;
+      const didCancel = cancelSpeechIfBusy(synth);
+      const delayMs = computePreSpeakDelayMs({
+        lastActiveAt: lastAudioActiveAtRef.current,
+        nowMs: Date.now(),
+        didCancelBusySpeech: didCancel,
+      });
 
-      const voices = window.speechSynthesis.getVoices();
-      const voicePref =
-        lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
-      const preferred = resolveVoicePreference(voices, lang, voicePref);
-      if (preferred) {
-        utterance.voice = preferred;
-        if (preferred.lang) utterance.lang = preferred.lang;
+      if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
+        triggerSilentAudioWarmup(delayMs);
       }
 
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
-      window.speechSynthesis.speak(utterance);
+      const startSpeaking = () => {
+        if (
+          playSessionRef.current !== sessionId ||
+          speechAttemptRef.current !== attemptId
+        ) {
+          resolve();
+          return;
+        }
+
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = lang;
+        utterance.rate = rateOverride ?? speechRate;
+
+        const voices = synth.getVoices();
+        const voicePref =
+          lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
+        const preferred = resolveVoicePreference(voices, lang, voicePref);
+        if (preferred) {
+          utterance.voice = preferred;
+          if (preferred.lang) utterance.lang = preferred.lang;
+        }
+
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          lastAudioActiveAtRef.current = Date.now();
+          resolve();
+        };
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        lastAudioActiveAtRef.current = Date.now();
+        synth.speak(utterance);
+      };
+
+      if (delayMs > 0) {
+        window.setTimeout(startSpeaking, delayMs);
+      } else {
+        startSpeaking();
+      }
     });
   };
 
@@ -1147,7 +1196,7 @@ export default function App() {
       if (!wasArticlePlaying) return;
     }
 
-    window.speechSynthesis.cancel();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     const sessionId = ++playSessionRef.current;
     if (!isPlaying) return;
 
@@ -1195,7 +1244,7 @@ export default function App() {
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
-          try { window.speechSynthesis.cancel(); } catch {}
+          cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
           setCurrentIndex(0);
           pendingTitleAnnounceRef.current = nextId;
           setCurrentArticleId(nextId);
@@ -1213,7 +1262,7 @@ export default function App() {
     runSequence();
 
     return () => {
-      window.speechSynthesis.cancel();
+      cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
   }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
 
@@ -1229,7 +1278,6 @@ export default function App() {
       if (activeTabRef.current === 'practice') return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
       if (e.code === 'Space') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -1252,7 +1300,7 @@ export default function App() {
 
   const triggerSmartPrev = () => {
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
-    window.speechSynthesis.cancel();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
       setIsPlaying(false);
@@ -4436,7 +4484,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 }
                 onStopSpeaking={() => {
                   ++playSessionRef.current;
-                  try { window.speechSynthesis.cancel(); } catch {}
+                  cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
                 }}
                 onSessionActiveChange={setIsPracticeSessionActive}
               />
