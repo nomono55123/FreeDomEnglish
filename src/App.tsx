@@ -4073,7 +4073,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-lg font-bold text-white break-words">{v.word}</span>
+                        <span className="text-lg font-bold text-white min-w-0 [overflow-wrap:anywhere]">{v.word}</span>
                         <button
                           onClick={() => speakText(v.word, 'en-US', playSessionRef.current)}
                           className="p-1 rounded-full bg-amber-400/20 text-amber-300"
