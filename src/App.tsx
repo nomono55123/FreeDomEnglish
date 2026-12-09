@@ -42,12 +42,20 @@ import {
 import { resolveResumePosition } from './lib/resumePosition';
 import {
   formatRelativeReviewTime,
-  mergeBuiltinSrsMaps,
-  mergeVocabOnPull,
   type QuizCandidate,
   type SrsRecord,
   type VocabPracticeMode,
 } from './lib/vocabSrs';
+import {
+  mergeArticles,
+  mergeBuiltinSrs,
+  mergeCapturedIds,
+  mergeFetchedHistory,
+  mergeGeminiKey,
+  mergeLocalFirst,
+  mergeSyncState,
+  mergeVocabList,
+} from './lib/syncMerge';
 import { VocabClozeQuiz } from './components/VocabClozeQuiz';
 import { AudioQuiz } from './components/AudioQuiz';
 import {
@@ -756,6 +764,13 @@ export default function App() {
       .catch(clearKey);
   };
 
+  // 只給拉取後的回推讀「最新本機值」，不取代任何 state
+  const syncSnapshot = { articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, geminiKey };
+  const latestSyncStateRef = useRef(syncSnapshot);
+  useEffect(() => {
+    latestSyncStateRef.current = syncSnapshot;
+  });
+
   const pullAndMergeFromServer = async (pushBackIfNeeded = false) => {
     try {
       if (!authSession || authSession.isGuest) return;
@@ -786,78 +801,44 @@ export default function App() {
 
         const normalizedServerArts = normalizeArticleList(serverData.articles);
 
+        const server = { ...serverData, articles: normalizedServerArts };
+        const readDeletedVocab = () => {
+          try {
+            const delRaw = localStorage.getItem(scopedStorageKey(scope, 'deleted_vocab'));
+            if (delRaw) return new Set<string>(JSON.parse(delRaw));
+          } catch {}
+          return new Set<string>();
+        };
+
         setArticles((localArts) => {
           if (activeUsernameRef.current !== expectedUser) return localArts;
-          const localById = new Map<string, Article>(localArts.map((a) => [a.id, a]));
-          const mergedMap = new Map<string, Article>();
-          for (const srvArt of normalizedServerArts) {
-            const locArt = localById.get(srvArt.id);
-            const locTranslating = activeTranslationIdsRef.current.has(srvArt.id);
-            const locDone = locArt?.sentences?.some((s) => s.zh && !s.zh.startsWith('⏳'));
-            const srvPending = srvArt.sentences?.some((s: any) => (s.zh || '').startsWith('⏳'));
-            const base = locTranslating || locDone || srvPending ? (locArt || srvArt) : srvArt;
-            mergedMap.set(srvArt.id, {
-              ...base,
-              quiz: base.quiz || srvArt.quiz || locArt?.quiz,
-            });
-          }
-          for (const a of localArts) {
-            if (!mergedMap.has(a.id)) mergedMap.set(a.id, a);
-          }
-          const { kept } = pruneExpiredUnstarredArticles(Array.from(mergedMap.values()));
-          const mergedList = sortArticles(kept, 'newest');
+          const mergedList = mergeArticles(normalizedServerArts, localArts, activeTranslationIdsRef.current);
           if (!hasResumedRef.current && currentArticleId === 'art-1' && mergedList[0] && mergedList[0].id !== 'art-1') {
             setCurrentArticleId(mergedList[0].id);
           }
           if (pushBackIfNeeded && mergedList.length > serverData.articles.length) {
-            pushStateToServer({
-              articles: mergedList,
-              vocabList,
-              capturedIds,
-              userNotes,
-              fetchedHistory,
-              quizAnswers,
-              geminiKey,
-            });
+            // 回推送合併後的各欄位；本機值讀 ref，閉包裡的是 fetch 之前的
+            const merged = mergeSyncState<Article, VocabItem>(
+              server,
+              { ...latestSyncStateRef.current, articles: localArts },
+              { deletedVocab: readDeletedVocab(), translatingIds: activeTranslationIdsRef.current }
+            );
+            pushStateToServer({ ...merged, articles: mergedList });
           }
           return mergedList;
         });
 
-        if (Array.isArray(serverData.vocabList)) {
-          setVocabList((prev) => {
-            if (activeUsernameRef.current !== expectedUser) return prev;
-            let deletedSet = new Set<string>();
-            try {
-              const delRaw = localStorage.getItem(scopedStorageKey(scope, 'deleted_vocab'));
-              if (delRaw) deletedSet = new Set<string>(JSON.parse(delRaw));
-            } catch {}
-            return mergeVocabOnPull<VocabItem>(serverData.vocabList, prev, deletedSet);
-          });
-        }
-        if (Array.isArray(serverData.capturedIds)) {
-          setCapturedIds(serverData.capturedIds);
-        }
-        if (serverData.userNotes) {
-          setUserNotes((prev) => ({ ...serverData.userNotes, ...prev }));
-        }
-        if (Array.isArray(serverData.fetchedHistory)) {
-          setFetchedHistory((prev) => {
-            let next = [...serverData.fetchedHistory];
-            for (const h of prev) {
-              next = recordFetchedHistory(next, h);
-            }
-            return next;
-          });
-        }
-        if (serverData.quizAnswers && typeof serverData.quizAnswers === 'object') {
-          setQuizAnswers((prev) => ({ ...serverData.quizAnswers, ...prev }));
-        }
-        if (serverData.builtinSrs && typeof serverData.builtinSrs === 'object') {
-          setBuiltinSrs((prev) => mergeBuiltinSrsMaps(prev, serverData.builtinSrs));
-        }
-        if (serverData.geminiKey && !geminiKey) {
-          setGeminiKey(serverData.geminiKey);
-        }
+        setVocabList((prev) =>
+          activeUsernameRef.current !== expectedUser
+            ? prev
+            : mergeVocabList(server.vocabList, prev, readDeletedVocab())
+        );
+        setCapturedIds((prev) => mergeCapturedIds(server.capturedIds, prev));
+        setUserNotes((prev) => mergeLocalFirst(server.userNotes, prev));
+        setFetchedHistory((prev) => mergeFetchedHistory(server.fetchedHistory, prev));
+        setQuizAnswers((prev) => mergeLocalFirst(server.quizAnswers, prev));
+        setBuiltinSrs((prev) => mergeBuiltinSrs(server.builtinSrs, prev));
+        setGeminiKey((prev) => mergeGeminiKey(server.geminiKey, prev));
       } else if (pushBackIfNeeded) {
         pushStateToServer({
           articles,
