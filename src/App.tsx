@@ -42,12 +42,24 @@ import {
 import { resolveResumePosition } from './lib/resumePosition';
 import {
   formatRelativeReviewTime,
+  normalizeVocabTermKey,
+  type ListeningSrsRecord,
   type QuizCandidate,
   type SrsRecord,
   type VocabPracticeMode,
 } from './lib/vocabSrs';
 import {
+  VOICE_PREF_AUTO,
+  VOICE_PREF_SYSTEM,
+  VOICE_STORAGE_KEY_EN,
+  VOICE_STORAGE_KEY_ZH,
+  filterVoicesForLang,
+  formatVoiceOptionLabel,
+  resolveVoicePreference,
+} from './lib/speechVoice';
+import {
   mergeArticles,
+  mergeBuiltinListeningSrs,
   mergeBuiltinSrs,
   mergeCapturedIds,
   mergeFetchedHistory,
@@ -337,6 +349,7 @@ const loadScopedAccountData = (session: AuthSession | null) => {
       fetchedHistory: [] as FetchedHistoryEntry[],
       quizAnswers: {} as Record<string, Record<number, number>>,
       builtinSrs: {} as Record<string, SrsRecord>,
+      builtinListeningSrs: {} as Record<string, ListeningSrsRecord>,
     };
   }
   const scope = accountScope(session);
@@ -385,6 +398,10 @@ const loadScopedAccountData = (session: AuthSession | null) => {
       localStorage.getItem(scopedStorageKey(scope, 'builtin_srs')),
       {}
     ),
+    builtinListeningSrs: safeJsonParse<Record<string, ListeningSrsRecord>>(
+      localStorage.getItem(scopedStorageKey(scope, 'builtin_listening_srs')),
+      {}
+    ),
   };
 };
 
@@ -416,7 +433,25 @@ export default function App() {
   const [fetchedHistory, setFetchedHistory] = useState<FetchedHistoryEntry[]>(initialData.fetchedHistory);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, Record<number, number>>>(initialData.quizAnswers);
   const [builtinSrs, setBuiltinSrs] = useState<Record<string, SrsRecord>>(initialData.builtinSrs);
+  const [builtinListeningSrs, setBuiltinListeningSrs] = useState<Record<string, ListeningSrsRecord>>(
+    initialData.builtinListeningSrs
+  );
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
+  const [preferredEnVoice, setPreferredEnVoice] = useState<string>(
+    () => localStorage.getItem(VOICE_STORAGE_KEY_EN) || VOICE_PREF_AUTO
+  );
+  const [preferredZhVoice, setPreferredZhVoice] = useState<string>(
+    () => localStorage.getItem(VOICE_STORAGE_KEY_ZH) || VOICE_PREF_AUTO
+  );
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() => {
+    try {
+      return typeof window !== 'undefined' && window.speechSynthesis
+        ? window.speechSynthesis.getVoices()
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [authUsernameInput, setAuthUsernameInput] = useState('');
   const [authPasswordInput, setAuthPasswordInput] = useState('');
@@ -482,13 +517,18 @@ export default function App() {
     missedWords: string[];
   } | null>(null);
   const [vocabPracticeMode, setVocabPracticeMode] = useState<VocabPracticeMode>('user');
-  const [vocabQuizCount, setVocabQuizCount] = useState<number>(10);
+  const [vocabQuizCount, setVocabQuizCount] = useState<number>(15);
   const [isPracticeSessionActive, setIsPracticeSessionActive] = useState<boolean>(false);
   const [practiceType, setPracticeType] = useState<'spelling' | 'listening'>('spelling');
   const [isAudioQuizActive, setIsAudioQuizActive] = useState<boolean>(false);
+  const [isListeningFlashcardActive, setIsListeningFlashcardActive] = useState<boolean>(false);
 
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
+  const preferredEnVoiceRef = useRef<string>(preferredEnVoice);
+  preferredEnVoiceRef.current = preferredEnVoice;
+  const preferredZhVoiceRef = useRef<string>(preferredZhVoice);
+  preferredZhVoiceRef.current = preferredZhVoice;
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
   const articleSequenceRef = useRef<boolean>(false);
@@ -534,6 +574,7 @@ export default function App() {
     setFetchedHistory(data.fetchedHistory);
     setQuizAnswers(data.quizAnswers);
     setBuiltinSrs(data.builtinSrs);
+    setBuiltinListeningSrs(data.builtinListeningSrs);
     const resume = readResumePosition(scope, data.articles);
     hasResumedRef.current = resume !== null;
     setCurrentArticleId(resume?.articleId || data.articles[0]?.id || 'art-1');
@@ -549,6 +590,10 @@ export default function App() {
         localStorage.setItem(scopedStorageKey(scope, 'fetched_history'), JSON.stringify(data.fetchedHistory));
         localStorage.setItem(scopedStorageKey(scope, 'quiz_answers'), JSON.stringify(data.quizAnswers));
         localStorage.setItem(scopedStorageKey(scope, 'builtin_srs'), JSON.stringify(data.builtinSrs));
+        localStorage.setItem(
+          scopedStorageKey(scope, 'builtin_listening_srs'),
+          JSON.stringify(data.builtinListeningSrs)
+        );
       } catch {
         // 忽略儲存空間錯誤
       }
@@ -574,6 +619,7 @@ export default function App() {
         fetchedHistory: [],
         quizAnswers: {},
         builtinSrs: {},
+        builtinListeningSrs: {},
         geminiKey: '',
         lastDeletedAt: 0,
       };
@@ -643,6 +689,10 @@ export default function App() {
           builtinSrs:
             result.data?.builtinSrs && typeof result.data.builtinSrs === 'object'
               ? result.data.builtinSrs
+              : {},
+          builtinListeningSrs:
+            result.data?.builtinListeningSrs && typeof result.data.builtinListeningSrs === 'object'
+              ? result.data.builtinListeningSrs
               : {},
         },
         true
@@ -721,7 +771,36 @@ export default function App() {
     if (!authSession || loadedScopeRef.current !== currentScope) return;
     try { localStorage.setItem(scopedStorageKey(currentScope, 'builtin_srs'), JSON.stringify(builtinSrs)); } catch {}
   }, [builtinSrs, authSession, currentScope]);
+  useEffect(() => {
+    if (!authSession || loadedScopeRef.current !== currentScope) return;
+    try {
+      localStorage.setItem(
+        scopedStorageKey(currentScope, 'builtin_listening_srs'),
+        JSON.stringify(builtinListeningSrs)
+      );
+    } catch {}
+  }, [builtinListeningSrs, authSession, currentScope]);
   useEffect(() => localStorage.setItem('hydrogen_gemini_key', geminiKey), [geminiKey]);
+  useEffect(() => {
+    try { localStorage.setItem(VOICE_STORAGE_KEY_EN, preferredEnVoice); } catch {}
+  }, [preferredEnVoice]);
+  useEffect(() => {
+    try { localStorage.setItem(VOICE_STORAGE_KEY_ZH, preferredZhVoice); } catch {}
+  }, [preferredZhVoice]);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    const syncVoices = () => {
+      try {
+        setAvailableVoices(window.speechSynthesis.getVoices());
+      } catch {}
+    };
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    const timer = window.setTimeout(syncVoices, 350);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+      window.clearTimeout(timer);
+    };
+  }, []);
   useEffect(() => {
     try { localStorage.setItem('hydrogen_auto_resume_lookup', autoResumeAfterLookup ? '1' : '0'); } catch {}
   }, [autoResumeAfterLookup]);
@@ -734,6 +813,7 @@ export default function App() {
     fetchedHistory?: FetchedHistoryEntry[];
     quizAnswers?: Record<string, Record<number, number>>;
     builtinSrs?: Record<string, SrsRecord>;
+    builtinListeningSrs?: Record<string, ListeningSrsRecord>;
     geminiKey: string;
   }) => {
     if (!authSession || authSession.isGuest) return;
@@ -744,6 +824,7 @@ export default function App() {
       fetchedHistory: payload.fetchedHistory ?? fetchedHistory,
       quizAnswers: payload.quizAnswers ?? quizAnswers,
       builtinSrs: payload.builtinSrs ?? builtinSrs,
+      builtinListeningSrs: payload.builtinListeningSrs ?? builtinListeningSrs,
       lastDeletedAt: savedDeleteTs,
     };
     const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
@@ -765,7 +846,17 @@ export default function App() {
   };
 
   // 只給拉取後的回推讀「最新本機值」，不取代任何 state
-  const syncSnapshot = { articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, geminiKey };
+  const syncSnapshot = {
+    articles,
+    vocabList,
+    capturedIds,
+    userNotes,
+    fetchedHistory,
+    quizAnswers,
+    builtinSrs,
+    builtinListeningSrs,
+    geminiKey,
+  };
   const latestSyncStateRef = useRef(syncSnapshot);
   useEffect(() => {
     latestSyncStateRef.current = syncSnapshot;
@@ -838,6 +929,7 @@ export default function App() {
         setFetchedHistory((prev) => mergeFetchedHistory(server.fetchedHistory, prev));
         setQuizAnswers((prev) => mergeLocalFirst(server.quizAnswers, prev));
         setBuiltinSrs((prev) => mergeBuiltinSrs(server.builtinSrs, prev));
+        setBuiltinListeningSrs((prev) => mergeBuiltinListeningSrs(server.builtinListeningSrs, prev) || prev);
         setGeminiKey((prev) => mergeGeminiKey(server.geminiKey, prev));
       } else if (pushBackIfNeeded) {
         pushStateToServer({
@@ -848,6 +940,7 @@ export default function App() {
           fetchedHistory,
           quizAnswers,
           builtinSrs,
+          builtinListeningSrs,
           geminiKey,
         });
       }
@@ -908,11 +1001,12 @@ export default function App() {
         fetchedHistory,
         quizAnswers,
         builtinSrs,
+        builtinListeningSrs,
         geminiKey,
       });
     }, 5000);
     return () => clearTimeout(timer);
-  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, geminiKey, authSession?.username, currentScope]);
+  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, builtinListeningSrs, geminiKey, authSession?.username, currentScope]);
 
   useEffect(() => {
     if (!authSession || loadedScopeRef.current !== currentScope) return;
@@ -997,17 +1091,37 @@ export default function App() {
       utterance.rate = rateOverride ?? speechRate;
 
       const voices = window.speechSynthesis.getVoices();
-      const preferred = voices.find((v) =>
-        lang === 'en-US'
-          ? v.lang.includes('en') && (v.name.includes('Ava') || v.name.includes('Enhanced') || v.name.includes('Natural') || v.name.includes('Aria'))
-          : v.lang.includes('zh-TW') && (v.name.includes('Meijia') || v.name.includes('Natural') || v.name.includes('HsiaoChen'))
-      );
-      if (preferred) utterance.voice = preferred;
+      const voicePref =
+        lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
+      const preferred = resolveVoicePreference(voices, lang, voicePref);
+      if (preferred) {
+        utterance.voice = preferred;
+        if (preferred.lang) utterance.lang = preferred.lang;
+      }
 
       utterance.onend = () => resolve();
       utterance.onerror = () => resolve();
       window.speechSynthesis.speak(utterance);
     });
+  };
+
+  const previewVoice = (lang: 'en-US' | 'zh-TW') => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      showToast('此瀏覽器不支援語音朗讀');
+      return;
+    }
+    const freshVoices = window.speechSynthesis.getVoices();
+    if (freshVoices.length > 0) {
+      setAvailableVoices(freshVoices);
+    }
+    stopArticleForQuiz();
+    playSessionRef.current += 1;
+    const sessionId = playSessionRef.current;
+    const sampleText =
+      lang === 'en-US'
+        ? 'Hello, this is a voice preview for Hydrogen.'
+        : '你好，這是 Hydrogen 的中文語音試聽。';
+    void speakText(sampleText, lang, sessionId);
   };
 
   const waitMs = (ms: number, sessionId: number) =>
@@ -1463,11 +1577,14 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     _isCorrect: boolean,
     nextSrs: SrsRecord
   ) => {
-    const wordKey = candidate.key.trim().toLowerCase();
-    if (candidate.source === 'user' || vocabList.some((v) => v.word.trim().toLowerCase() === wordKey)) {
+    const wordKey = normalizeVocabTermKey(candidate.key || candidate.word);
+    if (
+      candidate.source === 'user' ||
+      vocabList.some((v) => normalizeVocabTermKey(v.word) === wordKey)
+    ) {
       setVocabList((prev) =>
         prev.map((v) =>
-          v.word.trim().toLowerCase() === wordKey
+          normalizeVocabTermKey(v.word) === wordKey
             ? {
                 ...v,
                 isTested: nextSrs.isTested,
@@ -1487,13 +1604,52 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     }
   };
 
+  const handleRecordListeningAnswer = (
+    candidate: QuizCandidate,
+    _isKnown: boolean,
+    nextListening: ListeningSrsRecord
+  ) => {
+    const wordKey = normalizeVocabTermKey(candidate.key || candidate.word);
+    if (
+      candidate.source === 'user' ||
+      vocabList.some((v) => normalizeVocabTermKey(v.word) === wordKey)
+    ) {
+      setVocabList((prev) =>
+        prev.map((v) =>
+          normalizeVocabTermKey(v.word) === wordKey
+            ? {
+                ...v,
+                listening_stage: nextListening.listening_stage,
+                listening_next_review_at: nextListening.listening_next_review_at,
+                listening_updated_at: nextListening.listening_updated_at,
+              }
+            : v
+        )
+      );
+    }
+    if (candidate.source === 'builtin' || candidate.tags.includes('ngsl') || candidate.tags.includes('toeic')) {
+      setBuiltinListeningSrs((prev) => ({
+        ...prev,
+        [wordKey]: nextListening,
+      }));
+    }
+  };
+
   const savePracticeWordToUserVocab = (candidate: QuizCandidate, nextSrs?: SrsRecord) => {
-    const cleanWord = candidate.word.trim().toLowerCase();
+    const cleanWord = candidate.word.trim().replace(/\s+/g, ' ').toLowerCase();
+    const wordKey = normalizeVocabTermKey(cleanWord);
     if (!cleanWord) return;
-    if (vocabList.some((v) => v.word.trim().toLowerCase() === cleanWord)) {
+    if (vocabList.some((v) => normalizeVocabTermKey(v.word) === wordKey)) {
       showToast('此單字已在自建生字庫中');
       return;
     }
+    const existingBuiltinSrs = builtinSrs[wordKey];
+    const existingListeningSrs = builtinListeningSrs[wordKey];
+    const listeningStage = candidate.listening_stage ?? existingListeningSrs?.listening_stage;
+    const listeningNextReviewAt =
+      candidate.listening_next_review_at ?? existingListeningSrs?.listening_next_review_at;
+    const listeningUpdatedAt =
+      candidate.listening_updated_at ?? existingListeningSrs?.listening_updated_at;
     const newItem: VocabItem = {
       id: `v-${Date.now()}`,
       word: cleanWord,
@@ -1502,10 +1658,17 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       sentenceEn: candidate.sentenceEn,
       sentenceZh: candidate.sentenceZh,
       seenCount: 1,
-      isTested: nextSrs?.isTested ?? candidate.isTested,
-      intervalDays: nextSrs?.intervalDays ?? candidate.intervalDays,
-      nextReviewAt: nextSrs?.nextReviewAt ?? candidate.nextReviewAt,
-      srsUpdatedAt: nextSrs?.srsUpdatedAt,
+      isTested: nextSrs?.isTested ?? existingBuiltinSrs?.isTested ?? candidate.isTested,
+      intervalDays: nextSrs?.intervalDays ?? existingBuiltinSrs?.intervalDays ?? candidate.intervalDays,
+      nextReviewAt: nextSrs?.nextReviewAt ?? existingBuiltinSrs?.nextReviewAt ?? candidate.nextReviewAt,
+      srsUpdatedAt: nextSrs?.srsUpdatedAt ?? existingBuiltinSrs?.srsUpdatedAt,
+      ...(listeningStage !== undefined ? { listening_stage: listeningStage } : {}),
+      ...(listeningNextReviewAt !== undefined
+        ? { listening_next_review_at: listeningNextReviewAt }
+        : {}),
+      ...(listeningUpdatedAt !== undefined
+        ? { listening_updated_at: listeningUpdatedAt }
+        : {}),
     };
     const nextVocab = [newItem, ...vocabList];
     setVocabList(nextVocab);
@@ -3291,6 +3454,121 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               </button>
             </div>
 
+            {(() => {
+              const enVoices = filterVoicesForLang(availableVoices, 'en-US');
+              const zhVoices = filterVoicesForLang(availableVoices, 'zh-TW');
+              const hasEnCustom =
+                preferredEnVoice !== VOICE_PREF_AUTO &&
+                preferredEnVoice !== VOICE_PREF_SYSTEM &&
+                !enVoices.some(
+                  (v) => v.voiceURI === preferredEnVoice || v.name === preferredEnVoice
+                );
+              const hasZhCustom =
+                preferredZhVoice !== VOICE_PREF_AUTO &&
+                preferredZhVoice !== VOICE_PREF_SYSTEM &&
+                !zhVoices.some(
+                  (v) => v.voiceURI === preferredZhVoice || v.name === preferredZhVoice
+                );
+              const refreshDeviceVoices = () => {
+                if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+                const fresh = window.speechSynthesis.getVoices();
+                if (fresh.length > 0) setAvailableVoices(fresh);
+              };
+
+              return (
+                <div className="pt-2 border-t border-zinc-800 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      朗讀語音選擇（依本機裝置儲存）
+                    </div>
+                    <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
+                      iPhone 在「設定 → 輔助使用 → 語音內容」更換聲音後若無反應，可在此指定系統已下載語音，或選「跟隨系統預設」。
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <span>英文語音</span>
+                      <span className="text-zinc-500">
+                        {enVoices.length > 0 ? `${enVoices.length} 個可用` : '僅預設選項'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="英文朗讀語音"
+                        value={preferredEnVoice}
+                        onChange={(e) => setPreferredEnVoice(e.target.value)}
+                        onFocus={refreshDeviceVoices}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
+                      >
+                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        <option value={VOICE_PREF_SYSTEM}>
+                          跟隨系統預設（套用系統輔助使用聲音）
+                        </option>
+                        {hasEnCustom && (
+                          <option value={preferredEnVoice}>
+                            已保存語音（{preferredEnVoice}）
+                          </option>
+                        )}
+                        {enVoices.map((v) => (
+                          <option key={v.voiceURI} value={v.voiceURI}>
+                            {formatVoiceOptionLabel(v)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => previewVoice('en-US')}
+                        className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                      >
+                        試聽
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <span>中文語音</span>
+                      <span className="text-zinc-500">
+                        {zhVoices.length > 0 ? `${zhVoices.length} 個可用` : '僅預設選項'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="中文朗讀語音"
+                        value={preferredZhVoice}
+                        onChange={(e) => setPreferredZhVoice(e.target.value)}
+                        onFocus={refreshDeviceVoices}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
+                      >
+                        <option value={VOICE_PREF_AUTO}>自動推薦高音質（預設）</option>
+                        <option value={VOICE_PREF_SYSTEM}>
+                          跟隨系統預設（套用系統輔助使用聲音）
+                        </option>
+                        {hasZhCustom && (
+                          <option value={preferredZhVoice}>
+                            已保存語音（{preferredZhVoice}）
+                          </option>
+                        )}
+                        {zhVoices.map((v) => (
+                          <option key={v.voiceURI} value={v.voiceURI}>
+                            {formatVoiceOptionLabel(v)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => previewVoice('zh-TW')}
+                        className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                      >
+                        試聽
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="pt-2 border-t border-zinc-800 space-y-1 text-[11px] text-zinc-500 leading-relaxed">
               <div className="text-zinc-300 font-medium">內建單字庫資料來源與授權標註</div>
               <p>
@@ -3465,12 +3743,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       {/* 中央主工作區 */}
       <main
         className={`flex-1 flex flex-col h-full min-w-0 overflow-hidden md:pb-0 ${
-          activeTab === 'practice' && isPracticeSessionActive
+          activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)
             ? 'pb-0'
             : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'
         }`}
       >
-        {!(activeTab === 'practice' && isPracticeSessionActive) && (
+        {!(activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)) && (
         <header className="px-5 py-3 border-b border-zinc-900 flex flex-col gap-2.5 shrink-0 bg-zinc-950 z-10">
           <div className="flex items-center justify-between gap-2">
             <div className="md:hidden flex items-center gap-2">
@@ -3519,13 +3797,15 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setShowFeedModal(true)}
-                className="px-3 py-1.5 rounded-full text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-300 flex items-center gap-1.5 transition"
-              >
-                <Globe className="w-3.5 h-3.5" />
-                抓外媒文章
-              </button>
+              {activeTab !== 'practice' && (
+                <button
+                  onClick={() => setShowFeedModal(true)}
+                  className="px-3 py-1.5 rounded-full text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-300 flex items-center gap-1.5 transition"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  抓外媒文章
+                </button>
+              )}
               {activeTab === 'player' && (
                 <button
                   onClick={() => setShowShadowingBar((s) => !s)}
@@ -3546,13 +3826,15 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <Settings className="w-4 h-4" />
               </button>
 
-              <button
-                onClick={() => setShowImportModal(true)}
-                className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                貼上文章
-              </button>
+              {activeTab !== 'practice' && (
+                <button
+                  onClick={() => setShowImportModal(true)}
+                  className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  貼上文章
+                </button>
+              )}
             </div>
           </div>
 
@@ -4107,7 +4389,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         {/* 視圖 4：獨立單字練習分頁（專注寬敞模式） */}
         {activeTab === 'practice' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
-            {!isPracticeSessionActive && (
+            {!(isPracticeSessionActive || isListeningFlashcardActive) && (
               <div className="max-w-2xl w-full mx-auto px-5 sm:px-8 pt-4 flex justify-end shrink-0">
                 <div className="flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-800 p-1">
                   {(
@@ -4154,13 +4436,22 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             ) : (
               <AudioQuiz
                 key={currentScope}
+                mode={vocabPracticeMode}
+                onModeChange={setVocabPracticeMode}
+                questionCount={vocabQuizCount}
+                onQuestionCountChange={setVocabQuizCount}
                 vocabList={vocabList}
+                builtinSrs={builtinSrs}
+                builtinListeningSrs={builtinListeningSrs}
+                onRecordListeningAnswer={handleRecordListeningAnswer}
+                onSaveToUserVocab={(c) => savePracticeWordToUserVocab(c)}
                 speakText={speakText}
                 playSessionRef={playSessionRef}
                 showToast={showToast}
                 isPlaying={isPlaying}
                 stopArticle={stopArticleForQuiz}
                 onActiveChange={setIsAudioQuizActive}
+                onFlashcardActiveChange={setIsListeningFlashcardActive}
               />
             )}
           </div>
@@ -4180,7 +4471,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       )}
 
       {/* 手機版底部五分頁導覽列（單字練習作答中隱藏，釋放空間給鍵盤與等高面板） */}
-      {!(activeTab === 'practice' && isPracticeSessionActive) && (
+      {!(activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)) && (
         <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
           {[
             { id: 'library', label: '書庫', icon: BookOpen },
