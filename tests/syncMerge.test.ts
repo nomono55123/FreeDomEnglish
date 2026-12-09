@@ -156,3 +156,26 @@ test('same input gives the same sync payload key, so the debounced push is dedup
   const key = () => syncPayloadKey({ ...mergeSyncState(server, local, opts()) });
   assert.equal(key(), key());
 });
+
+test('builtinSrs: equal srsUpdatedAt keeps the server record', () => {
+  const srv = { isTested: true, intervalDays: 30, nextReviewAt: 9000, srsUpdatedAt: 100 };
+  const loc = { isTested: true, intervalDays: 1, nextReviewAt: 2000, srsUpdatedAt: 100 };
+  const merged = mergeSyncState(state({ builtinSrs: { x: srv } }), state({ builtinSrs: { x: loc } }), opts());
+  assert.deepEqual(merged.builtinSrs, { x: srv });
+});
+
+test('articles: expired unstarred ones are pruned after the merge', () => {
+  const now = 1_800_000_000_000;
+  const day = 86_400_000;
+  const merged = mergeSyncState(
+    state({
+      articles: [
+        art('expired', 'srv', { createdAt: now - 30 * day }),
+        art('starred', 'srv', { createdAt: now - 20 * day, isStarred: true }),
+      ],
+    }),
+    state({ articles: [art('fresh', 'loc', { createdAt: now - day })] }),
+    { ...opts(), now }
+  );
+  assert.deepEqual(merged.articles.map((a) => a.id), ['fresh', 'starred']);
+});
