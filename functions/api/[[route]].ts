@@ -1,4 +1,19 @@
 import { extractArticleParagraphsFromHtml } from '../../src/lib/articleQuality';
+import {
+  EDGE_TRUSTED_CLIENT_TOKEN,
+  buildEdgeEndpointConfigs,
+  buildSpeechConfigFrame,
+  buildSsmlFrame,
+  computeClockSkewSeconds,
+  concatAudioChunks,
+  formatEdgeRatePercent,
+  generateSecMsGecV2,
+  parseEdgeBinaryAudioFrame,
+  parseEdgeTextHeaders,
+  sanitizeAllowedEdgeVoice,
+  sanitizeTtsText,
+  type EdgeEndpointConfig,
+} from '../../src/lib/edgeTts';
 
 interface Env {
   HYDROGEN_KV?: {
@@ -6,6 +21,227 @@ interface Env {
     put: (key: string, value: string) => Promise<void>;
   };
 }
+
+let edgeClockSkewSeconds = 0;
+
+const EDGE_ATTEMPT_TIMEOUT_MS = 5500;
+
+const toUint8 = async (data: unknown): Promise<Uint8Array | null> => {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    return new Uint8Array(await data.arrayBuffer());
+  }
+  return null;
+};
+
+const runEdgeWsSynthesis = async (
+  endpoint: EdgeEndpointConfig,
+  params: {
+    requestId: string;
+    voiceShortName: string;
+    xmlLang: string;
+    ratePercent: string;
+    text: string;
+  }
+): Promise<
+  | { ok: true; audio: Uint8Array }
+  | { ok: false; status: number; dateHeader: string | null; reason: string }
+> => {
+  const fetchCtrl = new AbortController();
+  const fetchTimer = setTimeout(() => fetchCtrl.abort(), EDGE_ATTEMPT_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(endpoint.fetchUrl, {
+      headers: endpoint.headers,
+      signal: fetchCtrl.signal,
+    });
+  } catch (err) {
+    clearTimeout(fetchTimer);
+    return {
+      ok: false,
+      status: 0,
+      dateHeader: null,
+      reason: err instanceof Error ? err.message : 'Handshake fetch failed',
+    };
+  }
+  clearTimeout(fetchTimer);
+
+  const ws = (res as Response & { webSocket?: WebSocket }).webSocket;
+  if (res.status !== 101 || !ws) {
+    return {
+      ok: false,
+      status: res.status,
+      dateHeader: res.headers.get('date'),
+      reason: `HTTP ${res.status}`,
+    };
+  }
+
+  return await new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let settled = false;
+    let queue: Promise<void> = Promise.resolve();
+
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      if (chunks.length === 0) {
+        resolve({ ok: false, status: 502, dateHeader: null, reason: 'Empty audio stream' });
+        return;
+      }
+      resolve({ ok: true, audio: concatAudioChunks(chunks) });
+    };
+
+    const finishErr = (reason: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      resolve({ ok: false, status: 502, dateHeader: null, reason });
+    };
+
+    const onMessage = (event: Event) => {
+      const payload = (event as MessageEvent).data;
+      if (typeof payload === 'string') {
+        const hdrs = parseEdgeTextHeaders(payload);
+        if (hdrs.Path === 'turn.end') {
+          void queue.then(() => finishOk());
+        }
+        return;
+      }
+      queue = queue.then(async () => {
+        if (settled) return;
+        const bin = await toUint8(payload);
+        if (!bin) return;
+        const { headers, body } = parseEdgeBinaryAudioFrame(bin);
+        if (headers.Path === 'audio' && body.byteLength > 0) {
+          chunks.push(body);
+        }
+      }).catch((err) => {
+        finishErr(err instanceof Error ? err.message : 'Frame parse error');
+      });
+    };
+
+    const onClose = () => {
+      void queue.then(() => {
+        if (chunks.length > 0) finishOk();
+        else finishErr('WebSocket closed before audio received');
+      });
+    };
+
+    const onError = () => {
+      finishErr('WebSocket error');
+    };
+
+    const cleanup = () => {
+      ws.removeEventListener('message', onMessage);
+      ws.removeEventListener('close', onClose);
+      ws.removeEventListener('error', onError);
+    };
+
+    const timer = setTimeout(() => {
+      finishErr('WebSocket synthesis timeout');
+    }, EDGE_ATTEMPT_TIMEOUT_MS);
+
+    ws.addEventListener('message', onMessage);
+    ws.addEventListener('close', onClose);
+    ws.addEventListener('error', onError);
+
+    try {
+      ws.accept();
+      ws.send(buildSpeechConfigFrame());
+      ws.send(
+        buildSsmlFrame({
+          requestId: params.requestId,
+          voiceShortName: params.voiceShortName,
+          xmlLang: params.xmlLang,
+          ratePercent: params.ratePercent,
+          text: params.text,
+        })
+      );
+    } catch (err) {
+      finishErr(err instanceof Error ? err.message : 'WebSocket send error');
+    }
+  });
+};
+
+const synthesizeEdgeSpeech = async (params: {
+  text: string;
+  voiceShortName: string;
+  xmlLang: string;
+  ratePercent: string;
+}): Promise<{ ok: true; audio: Uint8Array; upstream: string } | { ok: false; error: string }> => {
+  const makeIds = () => {
+    const connId = crypto.randomUUID().replace(/-/g, '');
+    const muidBytes = new Uint8Array(16);
+    crypto.getRandomValues(muidBytes);
+    const muid = Array.from(muidBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+    return { connId, muid };
+  };
+
+  const nowSec = Date.now() / 1000;
+  let token = generateSecMsGecV2(EDGE_TRUSTED_CLIENT_TOKEN, nowSec, edgeClockSkewSeconds);
+  const { connId, muid } = makeIds();
+  const endpoints = buildEdgeEndpointConfigs({ secMsGec: token, connectionId: connId, muid });
+  let lastReason = 'Synthesis failed';
+
+  const primary = endpoints[0];
+  const reqId1 = crypto.randomUUID().replace(/-/g, '');
+  let attempt1 = await runEdgeWsSynthesis(primary, { ...params, requestId: reqId1 });
+  if (attempt1.ok) {
+    return { ok: true, audio: attempt1.audio, upstream: primary.id };
+  }
+  lastReason = `${primary.id}: ${attempt1.reason}`;
+
+  // 遇到 403 且伺服器 Date header 跨過 5 分鐘時間窗時，對齊時鐘後才重試 primary
+  if (attempt1.status === 403 && attempt1.dateHeader) {
+    const skew = computeClockSkewSeconds(attempt1.dateHeader);
+    if (skew !== null) {
+      edgeClockSkewSeconds = skew;
+      const adjustedToken = generateSecMsGecV2(EDGE_TRUSTED_CLIENT_TOKEN, Date.now() / 1000, skew);
+      if (adjustedToken !== token) {
+        token = adjustedToken;
+        const { connId: c2, muid: m2 } = makeIds();
+        const retryPrimary = buildEdgeEndpointConfigs({ secMsGec: token, connectionId: c2, muid: m2 })[0];
+        const retryRes = await runEdgeWsSynthesis(retryPrimary, {
+          ...params,
+          requestId: crypto.randomUUID().replace(/-/g, ''),
+        });
+        if (retryRes.ok) {
+          return { ok: true, audio: retryRes.audio, upstream: `${retryPrimary.id}_skew_retry` };
+        }
+        lastReason = `${retryPrimary.id}_retry: ${retryRes.reason}`;
+      }
+    }
+  }
+
+  // 自動降級切換第二端點（api.msedgeservices.com）
+  const secondary = endpoints[1];
+  const attempt2 = await runEdgeWsSynthesis(secondary, {
+    ...params,
+    requestId: crypto.randomUUID().replace(/-/g, ''),
+  });
+  if (attempt2.ok) {
+    return { ok: true, audio: attempt2.audio, upstream: secondary.id };
+  }
+
+  return { ok: false, error: `${lastReason} | ${secondary.id}: ${attempt2.reason}` };
+};
 
 const corsHeaders = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -66,7 +302,11 @@ const fetchWithFallback = async (targetUrl: string): Promise<string> => {
   throw new Error(`HTTP ${lastStatus || 'Blocked'}`);
 };
 
-export const onRequest = async (context: { request: Request; env: Env }) => {
+export const onRequest = async (context: {
+  request: Request;
+  env: Env;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}) => {
   const { request, env } = context;
   const url = new URL(request.url);
   const pathname = url.pathname;
@@ -291,6 +531,100 @@ export const onRequest = async (context: { request: Request; env: Env }) => {
       return jsonRes({ ok: true, translations: results });
     } catch (err: any) {
       return jsonRes({ ok: false, error: err?.message || 'Translate failed' }, 500);
+    }
+  }
+
+  // 3.5. 高音質 Edge Neural TTS 語音代理 (/api/tts) — Cloudflare 邊緣快取 + 雙端點容錯
+  if (pathname.startsWith('/api/tts')) {
+    try {
+      let rawText = '';
+      let rawVoice = '';
+      let rawRate: string | number = '+0%';
+
+      if (request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          text?: string;
+          voice?: string;
+          rate?: string | number;
+        };
+        rawText = typeof body.text === 'string' ? body.text : '';
+        rawVoice = typeof body.voice === 'string' ? body.voice : '';
+        rawRate = body.rate ?? '+0%';
+      } else {
+        rawText = url.searchParams.get('text') || '';
+        rawVoice = url.searchParams.get('voice') || '';
+        rawRate = url.searchParams.get('rate') || '+0%';
+      }
+
+      const cleanText = sanitizeTtsText(rawText);
+      if (!cleanText) {
+        return jsonRes({ ok: false, error: 'Empty text' }, 400);
+      }
+
+      const { shortName, xmlLang } = sanitizeAllowedEdgeVoice(rawVoice);
+      const ratePercent = formatEdgeRatePercent(rawRate);
+
+      const cacheInput = `${shortName}::${ratePercent}::${cleanText}`;
+      const cacheDigestBuf = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(cacheInput)
+      );
+      const cacheKeyHash = Array.from(new Uint8Array(cacheDigestBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const cacheReq = new Request(`https://hydrogen-tts-cache.local/v1/${cacheKeyHash}.mp3`, {
+        method: 'GET',
+      });
+      const edgeCache =
+        typeof caches !== 'undefined'
+          ? (caches as unknown as { default?: Cache }).default
+          : undefined;
+
+      if (edgeCache) {
+        const cached = await edgeCache.match(cacheReq);
+        if (cached) {
+          const hitHeaders = new Headers(cached.headers);
+          hitHeaders.set('Access-Control-Allow-Origin', '*');
+          hitHeaders.set('X-Hydrogen-TTS-Cache', 'HIT');
+          return new Response(cached.body, {
+            status: 200,
+            headers: hitHeaders,
+          });
+        }
+      }
+
+      const synthResult = await synthesizeEdgeSpeech({
+        text: cleanText,
+        voiceShortName: shortName,
+        xmlLang,
+        ratePercent,
+      });
+
+      if (!synthResult.ok) {
+        return jsonRes({ ok: false, error: synthResult.error }, 502);
+      }
+
+      const audioRes = new Response(synthResult.audio.slice().buffer, {
+        status: 200,
+        headers: {
+          'Content-Type': 'audio/mpeg',
+          'Content-Length': String(synthResult.audio.byteLength),
+          'Cache-Control': 'public, max-age=86400, s-maxage=604800',
+          'Access-Control-Allow-Origin': '*',
+          'X-Hydrogen-TTS-Cache': 'MISS',
+          'X-Hydrogen-TTS-Upstream': synthResult.upstream,
+        },
+      });
+
+      if (edgeCache && context.waitUntil) {
+        context.waitUntil(edgeCache.put(cacheReq, audioRes.clone()).catch(() => {}));
+      } else if (edgeCache) {
+        await edgeCache.put(cacheReq, audioRes.clone()).catch(() => {});
+      }
+
+      return audioRes;
+    } catch (err: any) {
+      return jsonRes({ ok: false, error: err?.message || 'TTS proxy error' }, 502);
     }
   }
 

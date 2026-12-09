@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SPEECH_CANCEL_SETTLE_MS,
+  SPEECH_PRIME_DEBOUNCE_MS,
+  SPEECH_UNLOCK_GUARD_MS,
   SPEECH_WARMUP_DELAY_MS,
   SPEECH_WARMUP_IDLE_MS,
   WARMUP_TONE_AMPLITUDE,
@@ -9,7 +11,11 @@ import {
   cancelSpeechIfBusy,
   computePreSpeakDelayMs,
   ensureAudioChannelWarm,
+  markRealSpeechStarted,
   primeAudioContextSync,
+  primeSpeechSynthesisSync,
+  type SpeechPrimeState,
+  type SpeechSynthPrimeLike,
   type WarmupAudioContextLike,
 } from '../src/lib/speechWarmup.ts';
 
@@ -91,7 +97,6 @@ test('buildSoftWarmupSamples creates sub-audible non-zero wave with exact zero e
   const samples = buildSoftWarmupSamples(frameCount, sampleRate);
 
   assert.equal(samples.length, frameCount);
-  // Zero endpoints prevent any start/stop click transient
   assert.equal(samples[0], 0);
   assert.equal(samples[samples.length - 1], 0);
 
@@ -137,14 +142,12 @@ test('primeAudioContextSync and ensureAudioChannelWarm resume suspended contexts
     }),
   };
 
-  // Capture non-zero buffer content written through channelData
   const origCreateBuffer = mockCtx.createBuffer;
   mockCtx.createBuffer = (ch, len, sr) => {
     const buf = origCreateBuffer(ch, len, sr);
     return {
       getChannelData: (c: number) => {
         const data = buf.getChannelData(c);
-        // Track written max right before microtask returns
         queueMicrotask(() => {
           for (let i = 0; i < data.length; i++) {
             const v = Math.abs(data[i]);
@@ -165,7 +168,6 @@ test('primeAudioContextSync and ensureAudioChannelWarm resume suspended contexts
   assert.equal(started, 1);
   assert.ok(writtenMax > 0 && writtenMax <= WARMUP_TONE_AMPLITUDE + 1e-7);
 
-  // Even if resume() hangs indefinitely, timeout guarantees ensureAudioChannelWarm still resolves
   const stalledCtx: WarmupAudioContextLike = {
     ...mockCtx,
     state: 'suspended',
@@ -173,4 +175,132 @@ test('primeAudioContextSync and ensureAudioChannelWarm resume suspended contexts
   };
   const stalledPlayed = await ensureAudioChannelWarm(5, 15, stalledCtx);
   assert.equal(stalledPlayed, true);
+});
+
+test('primeSpeechSynthesisSync sends silent gesture unlock once per debounce window and skips when busy', () => {
+  const spoken: { text: string; volume: number; rate: number }[] = [];
+  const state = { lastPrimedAt: 0 };
+  const makeUtt = (text: string) =>
+    ({ text, lang: '', volume: 1, rate: 1 } as unknown as SpeechSynthesisUtterance);
+
+  const synth: SpeechSynthPrimeLike = {
+    speaking: false,
+    pending: false,
+    cancel: () => {},
+    speak: (u) => {
+      spoken.push({ text: u.text, volume: u.volume, rate: u.rate });
+    },
+  };
+
+  // First click -> synchronously speaks muted single-space unlock
+  assert.equal(
+    primeSpeechSynthesisSync({ synth, utteranceFactory: makeUtt, nowMs: 1000, primeState: state }),
+    true
+  );
+  assert.equal(spoken.length, 1);
+  assert.deepEqual(spoken[0], { text: ' ', volume: 0, rate: 10 });
+
+  // Second call within debounce window (e.g. React useEffect right after onClick) -> skipped
+  assert.equal(
+    primeSpeechSynthesisSync({ synth, utteranceFactory: makeUtt, nowMs: 1010, primeState: state }),
+    false
+  );
+  assert.equal(spoken.length, 1);
+
+  // If engine is busy, skip priming even after debounce window expires
+  synth.speaking = true;
+  assert.equal(
+    primeSpeechSynthesisSync({
+      synth,
+      utteranceFactory: makeUtt,
+      nowMs: 1000 + SPEECH_PRIME_DEBOUNCE_MS + 100,
+      primeState: state,
+    }),
+    false
+  );
+  assert.equal(spoken.length, 1);
+
+  // Idle again after debounce window -> allows fresh unlock
+  synth.speaking = false;
+  assert.equal(
+    primeSpeechSynthesisSync({
+      synth,
+      utteranceFactory: makeUtt,
+      nowMs: 1000 + SPEECH_PRIME_DEBOUNCE_MS + 200,
+      primeState: state,
+    }),
+    true
+  );
+  assert.equal(spoken.length, 2);
+});
+
+test('cancelSpeechIfBusy skips canceling fresh silent unlock until real speech starts or unlock ends/expires', () => {
+  let cancels = 0;
+  let lastUtt: SpeechSynthesisUtterance | null = null;
+  const state: SpeechPrimeState = { lastPrimedAt: 0, activeUnlockAt: 0 };
+  const makeUtt = (text: string) =>
+    ({ text, lang: '', volume: 1, rate: 1, onend: null, onerror: null } as unknown as SpeechSynthesisUtterance);
+
+  const synth: SpeechSynthPrimeLike = {
+    speaking: false,
+    pending: false,
+    cancel: () => {
+      cancels += 1;
+      synth.speaking = false;
+    },
+    speak: (u) => {
+      lastUtt = u;
+      synth.speaking = true;
+    },
+  };
+
+  assert.equal(
+    primeSpeechSynthesisSync({ synth, utteranceFactory: makeUtt, nowMs: 5000, primeState: state }),
+    true
+  );
+  assert.equal(synth.speaking, true);
+
+  // React cleanup / speakText runs 5ms later while silent unlock is in flight -> must NOT cancel
+  assert.equal(cancelSpeechIfBusy(synth, { nowMs: 5005, primeState: state }), false);
+  assert.equal(cancels, 0);
+  assert.equal(synth.speaking, true);
+
+  // Once real speech starts, subsequent cancel (e.g. Pause/Next) works immediately
+  markRealSpeechStarted(state);
+  assert.equal(cancelSpeechIfBusy(synth, { nowMs: 5010, primeState: state }), true);
+  assert.equal(cancels, 1);
+
+  // Also test silent unlock natural completion via onend
+  assert.equal(
+    primeSpeechSynthesisSync({
+      synth,
+      utteranceFactory: makeUtt,
+      nowMs: 5000 + SPEECH_PRIME_DEBOUNCE_MS + 10,
+      primeState: state,
+    }),
+    true
+  );
+  lastUtt?.onend?.(new Event('end') as SpeechSynthesisEvent);
+  synth.speaking = true;
+  assert.equal(
+    cancelSpeechIfBusy(synth, { nowMs: 5000 + SPEECH_PRIME_DEBOUNCE_MS + 15, primeState: state }),
+    true
+  );
+  assert.equal(cancels, 2);
+
+  // Guard timeout fallback if onend never fired
+  assert.equal(
+    primeSpeechSynthesisSync({
+      synth,
+      utteranceFactory: makeUtt,
+      nowMs: 10000,
+      primeState: state,
+    }),
+    true
+  );
+  assert.equal(
+    cancelSpeechIfBusy(synth, { nowMs: 10000 + SPEECH_UNLOCK_GUARD_MS, primeState: state }),
+    true
+  );
+  assert.equal(cancels, 3);
 });
