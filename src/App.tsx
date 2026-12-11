@@ -4170,28 +4170,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
       {/* 電腦版左側極簡導覽 */}
       <aside className="hidden md:flex md:w-60 lg:w-64 h-full border-r border-zinc-800/80 bg-zinc-900/40 p-4 flex-col shrink-0 overflow-y-auto">
-        <div className="space-y-6">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xl font-bold tracking-tight text-white">Hydrogen</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={handleLogout}
-                title="點擊切換帳號或登出"
-                className="px-2.5 py-1.5 rounded-full bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-xs text-zinc-200 flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span className={`w-2 h-2 rounded-full ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
-                <span className="max-w-[60px] truncate font-medium">{authSession.username}</span>
-                <span className="text-amber-400">切換</span>
-              </button>
+        <div className="space-y-5">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xl font-bold tracking-tight text-white">Hydrogen</span>
               <button
                 onClick={() => setShowSettingsModal(true)}
                 aria-label="設定"
-                className="p-2 rounded-lg bg-zinc-800/80 border border-zinc-700 text-zinc-300 hover:text-amber-300 cursor-pointer"
+                className="p-2 min-h-[38px] min-w-[38px] rounded-xl bg-zinc-800/80 border border-zinc-700 text-zinc-300 hover:text-amber-300 hover:border-amber-400/40 flex items-center justify-center transition cursor-pointer shrink-0"
                 title="AI 與語音設定"
               >
                 <Settings className="w-4 h-4" />
               </button>
             </div>
+
+            <button
+              onClick={handleLogout}
+              title="點擊切換帳號或登出"
+              className="w-full px-3 py-2 min-h-[38px] rounded-xl bg-zinc-900/90 border border-zinc-800 hover:border-amber-400/60 text-[13px] text-zinc-200 flex items-center justify-between gap-2 transition cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
+                <span className="truncate font-medium">{authSession.username}</span>
+              </span>
+              <span className="text-xs text-amber-300 shrink-0 font-medium">切換帳號</span>
+            </button>
           </div>
 
           <nav className="space-y-1.5">
