@@ -1,9 +1,12 @@
 // 前端 Edge Neural TTS 播放控制器：
 // - 單一共享 HTMLAudioElement + iOS Safari 手勢同步解鎖
+// - 冷啟動 MP3 前導靜音幀無損拼接（防止藍牙／喇叭還沒醒就把短句吃掉）
+// - 連播句間極微弱保活音訊（防止鎖屏背景中斷與藍牙休眠）
 // - 80 筆 LRU 記憶體 MP3 Blob 快取 + 進行中請求去重 + 背景預載下一句
 // - 單次請求 4.5s 超時 + 連續失敗 2 次開啟 60s 熔斷冷卻（自動無痛切換本機語音）
 
 import { formatEdgeRatePercent, sanitizeTtsText } from './edgeTts.ts';
+import { buildKeepAliveWavDataUrl, prependMp3SilenceToBlob } from './mp3PreRoll.ts';
 import { registerAudioChannelPrimer } from './speechWarmup.ts';
 
 export const TTS_REQUEST_TIMEOUT_MS = 4500;
@@ -96,6 +99,7 @@ export interface AudioElementLike {
   volume: number;
   paused: boolean;
   currentTime: number;
+  loop?: boolean;
   playsInline?: boolean;
   preload?: string;
   setAttribute?: (name: string, value: string) => void;
@@ -165,10 +169,15 @@ const defaultBreaker = new TtsCircuitBreaker();
 
 let sharedAudioEl: AudioElementLike | null = null;
 let sharedAudioUnlocked = false;
+let keepAliveAudioEl: AudioElementLike | null = null;
+let keepAliveAudioUnlocked = false;
+let keepAliveAudioActive = false;
+let keepAliveStartedAt = 0;
 let isPlayingRealTtsAudio = false;
 let activePlayStopper: ((stoppedByCaller: boolean) => void) | null = null;
 let activeObjectUrl: string | null = null;
 let activeFetchAbort: AbortController | null = null;
+let activePlaybackToken = 0;
 
 function revokeActiveObjectUrl(): void {
   if (activeObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
@@ -193,6 +202,19 @@ function getSharedAudioElement(): AudioElementLike | null {
   return el;
 }
 
+function getKeepAliveAudioElement(): AudioElementLike | null {
+  if (keepAliveAudioEl) return keepAliveAudioEl;
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  const el = new Audio() as unknown as AudioElementLike;
+  el.playsInline = true;
+  el.preload = 'auto';
+  el.loop = true;
+  el.setAttribute?.('playsinline', '');
+  el.setAttribute?.('webkit-playsinline', '');
+  keepAliveAudioEl = el;
+  return el;
+}
+
 /**
  * 必須在使用者點擊／按鍵同步堆疊內呼叫，
  * 讓 iOS Safari 授權共享 HTMLAudioElement 後續在非同步 /api/tts 回傳時也能順利播放。
@@ -207,25 +229,113 @@ export function unlockSharedTtsAudioSync(customAudio?: AudioElementLike | null):
     el.src = getSilentWavDataUrl();
     el.volume = 0;
     const result = el.play();
+    sharedAudioUnlocked = true;
     if (result && typeof (result as Promise<void>).then === 'function') {
-      void (result as Promise<void>)
-        .then(() => {
-          sharedAudioUnlocked = true;
-        })
-        .catch(() => {
-          // 下次手勢再重試
-        });
-    } else {
-      sharedAudioUnlocked = true;
+      void (result as Promise<void>).catch((err) => {
+        if (err && typeof err === 'object' && 'name' in err && err.name === 'NotAllowedError') {
+          sharedAudioUnlocked = false;
+        }
+      });
     }
     return true;
   } catch {
+    sharedAudioUnlocked = false;
+    return false;
+  }
+}
+
+export function unlockKeepAliveAudioSync(customAudio?: AudioElementLike | null): boolean {
+  const el = customAudio ?? getKeepAliveAudioElement();
+  if (!el) return false;
+  if (keepAliveAudioUnlocked || keepAliveAudioActive || !el.paused) {
+    return true;
+  }
+  try {
+    el.loop = false;
+    el.src = getSilentWavDataUrl();
+    el.volume = 0;
+    const result = el.play();
+    keepAliveAudioUnlocked = true;
+    if (result && typeof (result as Promise<void>).then === 'function') {
+      void (result as Promise<void>).catch((err) => {
+        if (err && typeof err === 'object' && 'name' in err && err.name === 'NotAllowedError') {
+          keepAliveAudioUnlocked = false;
+        }
+      });
+    }
+    return true;
+  } catch {
+    keepAliveAudioUnlocked = false;
+    return false;
+  }
+}
+
+export function isBackgroundAudioKeepAliveActive(): boolean {
+  return keepAliveAudioActive;
+}
+
+export function isKeepAliveWarm(minWarmMs = 600, nowMs = Date.now()): boolean {
+  return keepAliveAudioActive && keepAliveStartedAt > 0 && nowMs - keepAliveStartedAt >= minWarmMs;
+}
+
+/**
+ * 控制背景保活音軌（-75dB 極微弱循環 WAV）：
+ * - 文章／免看螢幕連播期間保持開啟，使句與句之間不斷電、不讓藍牙耳機與 iOS 鎖屏睡著
+ * - 暫停／停止／切離時立刻關閉
+ */
+export function setBackgroundAudioKeepAlive(
+  active: boolean,
+  customAudio?: AudioElementLike | null
+): boolean {
+  const el = customAudio ?? getKeepAliveAudioElement();
+  if (!active) {
+    keepAliveAudioActive = false;
+    keepAliveStartedAt = 0;
+    if (el) {
+      try {
+        el.loop = false;
+        el.pause();
+        el.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+  if (!el) return false;
+  if (keepAliveAudioActive && !el.paused) {
+    return true;
+  }
+  try {
+    const keepAliveUrl = buildKeepAliveWavDataUrl();
+    if (el.src !== keepAliveUrl) {
+      el.src = keepAliveUrl;
+    }
+    el.loop = true;
+    el.volume = 1;
+    keepAliveAudioActive = true;
+    keepAliveStartedAt = Date.now();
+    keepAliveAudioUnlocked = true;
+    const res = el.play();
+    if (res && typeof (res as Promise<void>).then === 'function') {
+      void (res as Promise<void>).catch((err) => {
+        if (!(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError')) {
+          keepAliveAudioActive = false;
+          keepAliveStartedAt = 0;
+        }
+      });
+    }
+    return true;
+  } catch {
+    keepAliveAudioActive = false;
+    keepAliveStartedAt = 0;
     return false;
   }
 }
 
 registerAudioChannelPrimer(() => {
   unlockSharedTtsAudioSync();
+  unlockKeepAliveAudioSync();
 });
 
 export function canAttemptAiTts(nowMs = Date.now()): boolean {
@@ -236,8 +346,11 @@ export function resetAiTtsCircuitBreaker(): void {
   defaultBreaker.reset();
 }
 
-export function stopSharedTtsAudio(): void {
+export function stopSharedTtsAudio(): boolean {
+  let interrupted = false;
+  activePlaybackToken += 1;
   if (activeFetchAbort) {
+    interrupted = true;
     try {
       activeFetchAbort.abort();
     } catch {
@@ -246,9 +359,11 @@ export function stopSharedTtsAudio(): void {
     activeFetchAbort = null;
   }
   if (activePlayStopper) {
+    interrupted = true;
     activePlayStopper(true);
     activePlayStopper = null;
   }
+  return interrupted;
 }
 
 export class TtsFetchError extends Error {
@@ -401,6 +516,7 @@ export async function playTtsBlobOnSharedAudio(
     audio?: AudioElementLike | null;
     signal?: AbortSignal;
     createObjectUrl?: (b: Blob) => string;
+    preRollMs?: number;
   }
 ): Promise<'ended' | 'stopped'> {
   const el = options?.audio ?? getSharedAudioElement();
@@ -417,6 +533,19 @@ export async function playTtsBlobOnSharedAudio(
     activePlayStopper = null;
   }
 
+  const preRollMs = options?.preRollMs ?? 0;
+  const playableBlob = preRollMs > 0 ? await prependMp3SilenceToBlob(blob, preRollMs) : blob;
+
+  if (options?.signal?.aborted) {
+    return 'stopped';
+  }
+
+  const myToken = ++activePlaybackToken;
+
+  // 先清除舊事件再停舊音檔、換新 src，避免前一個靜音解鎖檔在換源同刻觸發殘留 onended 誤跳下一句
+  el.onended = null;
+  el.onerror = null;
+
   const makeUrl =
     options?.createObjectUrl ??
     ((b: Blob) => {
@@ -426,20 +555,22 @@ export async function playTtsBlobOnSharedAudio(
       return URL.createObjectURL(b);
     });
 
-  const objUrl = makeUrl(blob);
+  const objUrl = makeUrl(playableBlob);
   activeObjectUrl = objUrl;
 
   return await new Promise<'ended' | 'stopped'>((resolve, reject) => {
     let settled = false;
 
     const cleanup = () => {
-      el.onended = null;
-      el.onerror = null;
+      if (activePlaybackToken === myToken) {
+        el.onended = null;
+        el.onerror = null;
+        isPlayingRealTtsAudio = false;
+      }
       options?.signal?.removeEventListener('abort', onAbort);
       if (activePlayStopper === stopPlayback) {
         activePlayStopper = null;
       }
-      isPlayingRealTtsAudio = false;
     };
 
     const stopPlayback = (stoppedByCaller: boolean) => {
@@ -468,27 +599,36 @@ export async function playTtsBlobOnSharedAudio(
     activePlayStopper = stopPlayback;
     isPlayingRealTtsAudio = true;
 
-    el.onended = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (!options?.createObjectUrl) {
-        revokeActiveObjectUrl();
-      }
-      resolve('ended');
-    };
-
-    el.onerror = () => {
-      stopPlayback(false);
-    };
-
     try {
       el.src = objUrl;
       el.volume = 1;
+      el.currentTime = 0;
+
+      el.onended = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        settled = true;
+        cleanup();
+        if (!options?.createObjectUrl) {
+          revokeActiveObjectUrl();
+        }
+        resolve('ended');
+      };
+
+      el.onerror = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        stopPlayback(false);
+      };
+
       const playRes = el.play();
       if (playRes && typeof (playRes as Promise<void>).then === 'function') {
         void (playRes as Promise<void>).catch((err) => {
           if (settled) return;
+          if (activePlaybackToken !== myToken) {
+            settled = true;
+            cleanup();
+            resolve('stopped');
+            return;
+          }
           settled = true;
           cleanup();
           try {

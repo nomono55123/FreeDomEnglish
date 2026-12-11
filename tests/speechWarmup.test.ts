@@ -13,7 +13,9 @@ import {
   ensureAudioChannelWarm,
   markRealSpeechStarted,
   primeAudioContextSync,
+  primeSpeechChannelsSync,
   primeSpeechSynthesisSync,
+  registerAudioChannelPrimer,
   type SpeechPrimeState,
   type SpeechSynthPrimeLike,
   type WarmupAudioContextLike,
@@ -303,4 +305,59 @@ test('cancelSpeechIfBusy skips canceling fresh silent unlock until real speech s
     true
   );
   assert.equal(cancels, 3);
+});
+
+test('primeSpeechChannelsSync skips local SpeechSynthesis/AudioContext when includeLocalSpeech is false', () => {
+  let primerCalls = 0;
+  const unregister = registerAudioChannelPrimer(() => {
+    primerCalls += 1;
+  });
+
+  const g = globalThis as unknown as {
+    window?: unknown;
+    SpeechSynthesisUtterance?: unknown;
+  };
+  const prevWindow = g.window;
+  const prevUtt = g.SpeechSynthesisUtterance;
+  let localSpeakCalls = 0;
+
+  try {
+    g.SpeechSynthesisUtterance = class {
+      text: string;
+      lang = 'en-US';
+      volume = 1;
+      rate = 1;
+      onend = null;
+      onerror = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    g.window = {
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        cancel: () => {},
+        speak: () => {
+          localSpeakCalls += 1;
+        },
+      },
+    };
+
+    primeSpeechChannelsSync({ includeLocalSpeech: false });
+    assert.equal(primerCalls, 1);
+    assert.equal(localSpeakCalls, 0);
+  } finally {
+    unregister();
+    if (prevWindow === undefined) {
+      delete g.window;
+    } else {
+      g.window = prevWindow;
+    }
+    if (prevUtt === undefined) {
+      delete g.SpeechSynthesisUtterance;
+    } else {
+      g.SpeechSynthesisUtterance = prevUtt;
+    }
+  }
 });
