@@ -67,6 +67,7 @@ import {
 } from './lib/speechVoice';
 import {
   SPEECH_WARMUP_DELAY_MS,
+  SPEECH_WARMUP_IDLE_MS,
   cancelSpeechIfBusy,
   computePreSpeakDelayMs,
   ensureAudioChannelWarm,
@@ -74,13 +75,20 @@ import {
   primeSpeechChannelsSync,
 } from './lib/speechWarmup';
 import {
+  AI_COLD_START_PREROLL_MS,
+  AI_MID_STREAM_JUMP_PREROLL_MS,
+} from './lib/mp3PreRoll';
+import { clearMediaSession, syncMediaSession } from './lib/mediaSession';
+import {
   canAttemptAiTts,
   clearActiveFetchAbort,
   createActiveFetchAbort,
   fetchEdgeTtsBlob,
+  isKeepAliveWarm,
   playTtsBlobOnSharedAudio,
   prefetchEdgeTtsAudio,
   resetAiTtsCircuitBreaker,
+  setBackgroundAudioKeepAlive,
   stopSharedTtsAudio,
 } from './lib/ttsPlayer';
 import {
@@ -566,6 +574,8 @@ export default function App() {
   const [practiceType, setPracticeType] = useState<'spelling' | 'listening'>('spelling');
   const [isAudioQuizActive, setIsAudioQuizActive] = useState<boolean>(false);
   const [isListeningFlashcardActive, setIsListeningFlashcardActive] = useState<boolean>(false);
+  const [isHandsFreeQuizPlaying, setIsHandsFreeQuizPlaying] = useState<boolean>(false);
+  const [replayTick, setReplayTick] = useState<number>(0);
 
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
@@ -575,6 +585,8 @@ export default function App() {
   preferredEnVoiceRef.current = preferredEnVoice;
   const preferredZhVoiceRef = useRef<string>(preferredZhVoice);
   preferredZhVoiceRef.current = preferredZhVoice;
+  const triggerSmartPrevRef = useRef<() => void>(() => {});
+  const primeActiveAudioChannelsRef = useRef<(startKeepAlive?: boolean) => void>(() => {});
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
   const speechAttemptRef = useRef<number>(0);
@@ -777,6 +789,8 @@ export default function App() {
   const handleLogout = () => {
     ++playSessionRef.current;
     stopSharedTtsAudio();
+    setBackgroundAudioKeepAlive(false);
+    clearMediaSession();
     try { window.speechSynthesis.cancel(); } catch {}
     setIsPlaying(false);
 
@@ -1144,6 +1158,15 @@ export default function App() {
     });
   };
 
+  const primeActiveAudioChannels = (startKeepAlive = false) => {
+    const useAi = voiceEngineRef.current === 'ai' && canAttemptAiTts();
+    primeSpeechChannelsSync({ includeLocalSpeech: !useAi });
+    if (useAi && startKeepAlive) {
+      setBackgroundAudioKeepAlive(true);
+    }
+  };
+  primeActiveAudioChannelsRef.current = primeActiveAudioChannels;
+
   const speakText = (
     text: string,
     lang: 'en-US' | 'zh-TW',
@@ -1162,12 +1185,13 @@ export default function App() {
     const aiVoice = voiceEngineRef.current === 'ai' ? resolveAiVoiceForRole(lang, voicePref) : null;
     const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
 
-    stopSharedTtsAudio();
-    const didCancel = cancelSpeechIfBusy(synth);
+    const keepAliveWarm = isKeepAliveWarm();
+    const didInterruptAi = stopSharedTtsAudio();
+    const didCancelLocal = cancelSpeechIfBusy(synth);
     const delayMs = computePreSpeakDelayMs({
       lastActiveAt: lastAudioActiveAtRef.current,
       nowMs: Date.now(),
-      didCancelBusySpeech: didCancel,
+      didCancelBusySpeech: didInterruptAi || didCancelLocal,
     });
 
     const speakLocalFallback = (): Promise<void> =>
@@ -1208,14 +1232,17 @@ export default function App() {
 
     if (aiVoice && canAttemptAiTts()) {
       const fetchCtrl = createActiveFetchAbort();
-      const warmupPromise =
-        delayMs >= SPEECH_WARMUP_DELAY_MS
-          ? (primeSpeechChannelsSync(), ensureAudioChannelWarm(delayMs))
-          : delayMs > 0
-          ? new Promise<boolean>((resolve) => {
-              window.setTimeout(() => resolve(true), delayMs);
-            })
-          : Promise.resolve(true);
+      primeSpeechChannelsSync({ includeLocalSpeech: false });
+
+      const isColdStart =
+        !keepAliveWarm &&
+        (lastAudioActiveAtRef.current <= 0 ||
+          Date.now() - lastAudioActiveAtRef.current >= SPEECH_WARMUP_IDLE_MS);
+      const aiPreRollMs = isColdStart
+        ? AI_COLD_START_PREROLL_MS
+        : didInterruptAi
+        ? AI_MID_STREAM_JUMP_PREROLL_MS
+        : 0;
 
       return (async () => {
         try {
@@ -1226,7 +1253,6 @@ export default function App() {
               rate,
               signal: fetchCtrl.signal,
             }),
-            warmupPromise,
           ]);
           clearActiveFetchAbort(fetchCtrl);
 
@@ -1238,9 +1264,9 @@ export default function App() {
           }
 
           setAiTtsStatus('ready');
-          lastAudioActiveAtRef.current = Date.now();
           const outcome = await playTtsBlobOnSharedAudio(blob, {
             signal: fetchCtrl.signal,
+            preRollMs: aiPreRollMs,
           });
           if (outcome === 'ended') {
             lastAudioActiveAtRef.current = Date.now();
@@ -1257,19 +1283,17 @@ export default function App() {
           ) {
             return;
           }
-          await warmupPromise.catch(() => {});
-          if (
-            playSessionRef.current !== sessionId ||
-            speechAttemptRef.current !== attemptId
-          ) {
-            return;
-          }
           if (!canAttemptAiTts()) {
             setAiTtsStatus('fallback');
+            setBackgroundAudioKeepAlive(false);
             if (Date.now() - lastAiFallbackToastAtRef.current > 30_000) {
               lastAiFallbackToastAtRef.current = Date.now();
               showToast('📶 語音服務暫時忙碌／離線，已自動切換本機語音保底');
             }
+          }
+          primeSpeechChannelsSync({ includeLocalSpeech: true });
+          if (isColdStart) {
+            await ensureAudioChannelWarm(SPEECH_WARMUP_DELAY_MS).catch(() => {});
           }
           await speakLocalFallback();
         }
@@ -1277,7 +1301,7 @@ export default function App() {
     }
 
     if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
-      primeSpeechChannelsSync();
+      primeSpeechChannelsSync({ includeLocalSpeech: true });
       return ensureAudioChannelWarm(delayMs).then(speakLocalFallback, speakLocalFallback);
     }
     if (delayMs > 0) {
@@ -1299,7 +1323,7 @@ export default function App() {
       showToast('此瀏覽器不支援語音朗讀');
       return;
     }
-    primeSpeechChannelsSync();
+    primeSpeechChannelsSync({ includeLocalSpeech: !usesAi });
     if ('speechSynthesis' in window) {
       const freshVoices = window.speechSynthesis.getVoices();
       if (freshVoices.length > 0) {
@@ -1322,6 +1346,60 @@ export default function App() {
         if (playSessionRef.current === sessionId) resolve();
       }, ms);
     });
+
+  const isAiAudioHealthy = voiceEngine === 'ai' && aiTtsStatus !== 'fallback';
+
+  useEffect(() => {
+    setBackgroundAudioKeepAlive(isAiAudioHealthy && (isPlaying || isHandsFreeQuizPlaying));
+  }, [isAiAudioHealthy, isPlaying, isHandsFreeQuizPlaying]);
+
+  useEffect(() => {
+    return () => {
+      setBackgroundAudioKeepAlive(false);
+      clearMediaSession();
+    };
+  }, []);
+
+  useEffect(() => {
+    const active = Boolean(authSession) && (activeTab === 'player' || isPlaying);
+    syncMediaSession({
+      isActive: active,
+      isPlaying,
+      title: currentArticle.title,
+      artist: `第 ${currentIndex + 1} / ${currentArticle.sentences.length} 句`,
+      album: 'Hydrogen 雙語有聲書',
+      handlers: {
+        onPlay: () => {
+          primeActiveAudioChannelsRef.current(true);
+          setIsPlaying(true);
+        },
+        onPause: () => {
+          setIsPlaying(false);
+        },
+        onPrev: () => {
+          triggerSmartPrevRef.current();
+        },
+        onNext: () => {
+          primeActiveAudioChannelsRef.current(true);
+          setIsLooping(false);
+          setCurrentIndex((prev) => {
+            const artLen =
+              articlesRef.current.find((a) => a.id === currentArticle.id)?.sentences.length ??
+              currentArticle.sentences.length;
+            return Math.min(Math.max(0, artLen - 1), prev + 1);
+          });
+        },
+      },
+    });
+  }, [
+    authSession,
+    activeTab,
+    isPlaying,
+    currentArticle.id,
+    currentArticle.title,
+    currentIndex,
+    currentArticle.sentences.length,
+  ]);
 
   useEffect(() => {
     const wasArticlePlaying = articleSequenceRef.current;
@@ -1387,8 +1465,7 @@ export default function App() {
 
       if (playSessionRef.current !== sessionId) return;
       if (isLooping) {
-        setIsPlaying(false);
-        setTimeout(() => setIsPlaying(true), 40);
+        setReplayTick((t) => t + 1);
       } else if (currentIndex < currentArticle.sentences.length - 1) {
         setCurrentIndex((prev) => prev + 1);
       } else if (autoNextRef.current && articlesRef.current.length > 1) {
@@ -1419,7 +1496,7 @@ export default function App() {
       stopSharedTtsAudio();
       cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
-  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
+  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds, replayTick]);
 
   // 隨堂考開始前同步停文章：flushSync 讓播放 effect 的 cleanup 在返回前跑完，不會切掉隨堂考的第一句
   const stopArticleForQuiz = () => {
@@ -1433,15 +1510,17 @@ export default function App() {
       if (activeTabRef.current === 'practice') return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
       if (e.code === 'Space') {
         e.preventDefault();
-        primeSpeechChannelsSync();
+        if (!isPlaying) primeActiveAudioChannelsRef.current(true);
         setIsPlaying((p) => !p);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        triggerSmartPrev();
+        triggerSmartPrevRef.current();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
+        primeActiveAudioChannelsRef.current(isPlaying);
         setIsLooping(false);
         setCurrentIndex((prev) => Math.min(currentArticle.sentences.length - 1, prev + 1));
       } else if (e.key.toLowerCase() === 'b') {
@@ -1452,17 +1531,17 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentIndex, currentArticle, subtitleMode]);
+  }, [currentIndex, currentArticle, subtitleMode, isPlaying]);
 
   const triggerSmartPrev = () => {
-    primeSpeechChannelsSync();
+    primeActiveAudioChannels(true);
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
     stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
-      setIsPlaying(false);
-      setTimeout(() => setIsPlaying(true), 40);
+      setReplayTick((t) => t + 1);
+      setIsPlaying(true);
       showToast('↺ 重聽本句');
     } else {
       setIsLooping(false);
@@ -1471,9 +1550,10 @@ export default function App() {
       showToast('⏮ 回到上一句');
     }
   };
+  triggerSmartPrevRef.current = triggerSmartPrev;
 
   const handlePrevPointerDown = () => {
-    primeSpeechChannelsSync();
+    primeActiveAudioChannels(true);
     longPressTriggeredRef.current = false;
     prevBtnTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
@@ -1510,43 +1590,6 @@ export default function App() {
   };
 
   const [queuePanelOpen, setQueuePanelOpen] = useState(true);
-  const [pocketMode, setPocketMode] = useState(false);
-  const wakeLockRef = useRef<any>(null);
-
-  useEffect(() => {
-    let active = true;
-    const requestWakeLock = async () => {
-      if (!pocketMode) {
-        if (wakeLockRef.current) {
-          try { await wakeLockRef.current.release(); } catch {}
-          wakeLockRef.current = null;
-        }
-        return;
-      }
-      try {
-        if ('wakeLock' in navigator && active) {
-          wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
-        }
-      } catch {}
-    };
-
-    requestWakeLock();
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && pocketMode) {
-        requestWakeLock();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (wakeLockRef.current) {
-        try { wakeLockRef.current.release(); } catch {}
-        wakeLockRef.current = null;
-      }
-    };
-  }, [pocketMode]);
 
   const toggleStarArticle = (id: string) => {
     setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isStarred: !a.isStarred } : a)));
@@ -1784,7 +1827,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     setSelectedWord(null);
     if (shouldResume) {
-      primeSpeechChannelsSync();
+      primeActiveAudioChannels(true);
       setIsPlaying(true);
     }
   };
@@ -2966,8 +3009,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               key={s.id}
               ref={isActive ? activeSentenceRef : null}
               onClick={() => {
-                primeSpeechChannelsSync();
-                setCurrentIndex(idx);
+                primeActiveAudioChannels(true);
+                if (idx === currentIndex && isPlaying) {
+                  setReplayTick((t) => t + 1);
+                } else {
+                  setCurrentIndex(idx);
+                }
                 setShadowingResult(null);
                 setIsPlaying(true);
               }}
@@ -3420,7 +3467,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   <h3 className="text-xl font-bold text-white">{selectedWord.word}</h3>
                   <button
                     onClick={() => {
-                      primeSpeechChannelsSync();
+                      primeActiveAudioChannels(false);
                       speakText(selectedWord.word, 'en-US', playSessionRef.current);
                     }}
                     className="p-1.5 rounded-full bg-amber-400/20 text-amber-300"
@@ -4104,20 +4151,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <span className="max-w-[60px] truncate">{authSession.username}</span>
                 <span className="text-amber-400">切換</span>
               </button>
-              {!(activeTab === 'practice' && practiceType === 'listening') && (
-              <button
-                onClick={() => {
-                  if (!isPlaying) primeSpeechChannelsSync();
-                  setPocketMode(true);
-                  if (!isPlaying) setIsPlaying(true);
-                  showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
-                }}
-                title="純黑省電＋螢幕不休眠＋防誤觸"
-                className="md:hidden px-3.5 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-1.5 transition shrink-0"
-              >
-                🌙 口袋
-              </button>
-              )}
             </div>
             <div className="hidden md:flex items-center gap-2 min-w-0">
               <span className="text-sm font-medium text-white truncate">{currentArticle.title}</span>
@@ -4317,7 +4350,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
               <button
                 onClick={() => {
-                  if (!isPlaying) primeSpeechChannelsSync();
+                  if (!isPlaying) primeActiveAudioChannels(true);
                   setIsPlaying(!isPlaying);
                 }}
                 className="flex-[1.3] py-3.5 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-base font-bold flex items-center justify-center gap-2 shadow-lg active:scale-95 transition"
@@ -4685,7 +4718,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                         <span className="text-lg font-bold text-white min-w-0 [overflow-wrap:anywhere]">{v.word}</span>
                         <button
                           onClick={() => {
-                            primeSpeechChannelsSync();
+                            primeActiveAudioChannels(false);
                             speakText(v.word, 'en-US', playSessionRef.current);
                           }}
                           className="p-1 rounded-full bg-amber-400/20 text-amber-300"
@@ -4720,7 +4753,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
                   <button
                     onClick={() => {
-                      primeSpeechChannelsSync();
+                      primeActiveAudioChannels(false);
                       speakText(v.sentenceEn, 'en-US', playSessionRef.current);
                     }}
                     className="text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1 rounded-full inline-flex items-center gap-1"
@@ -4777,7 +4810,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 onRecordAnswer={handleRecordQuizAnswer}
                 onSaveToUserVocab={savePracticeWordToUserVocab}
                 onSpeakText={(text, rateOverride) => {
-                  primeSpeechChannelsSync();
+                  primeActiveAudioChannels(false);
                   return speakText(text, 'en-US', playSessionRef.current, rateOverride);
                 }}
                 onStopSpeaking={() => {
@@ -4804,9 +4837,11 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 playSessionRef={playSessionRef}
                 showToast={showToast}
                 isPlaying={isPlaying}
+                isAiAudioActive={voiceEngine === 'ai' && aiTtsStatus !== 'fallback'}
                 stopArticle={stopArticleForQuiz}
                 onActiveChange={setIsAudioQuizActive}
                 onFlashcardActiveChange={setIsListeningFlashcardActive}
+                onHandsFreePlayingChange={setIsHandsFreeQuizPlaying}
               />
             )}
           </div>
@@ -4852,45 +4887,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
           })}
         </nav>
       )}
-
-      {pocketMode && (
-        <div
-          onDoubleClick={() => {
-            setPocketMode(false);
-            showToast('☀️ 已退出省電防誤觸模式');
-          }}
-          className="fixed inset-0 z-[9999] bg-black text-zinc-900 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
-        >
-          <div className="text-xs tracking-widest uppercase text-zinc-900">
-            OLED 省電防誤觸模式 · 螢幕保持常亮
-          </div>
-
-          <div className="text-center max-w-sm space-y-3 pointer-events-none">
-            <p className="text-sm font-medium text-zinc-800 line-clamp-2">
-              {currentArticle.title}
-            </p>
-            <p className="text-xs text-zinc-900">
-              第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · {isPlaying ? '▶ 朗讀中' : '⏸ 已暫停'}
-            </p>
-          </div>
-
-          <div className="flex flex-col items-center gap-4">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!isPlaying) primeSpeechChannelsSync();
-                setIsPlaying((p) => !p);
-              }}
-              className="px-6 py-2.5 rounded-full border border-zinc-900 text-zinc-800 text-xs active:bg-zinc-900"
-            >
-              {isPlaying ? '暫停朗讀' : '繼續朗讀'}
-            </button>
-            <p className="text-xs text-zinc-900">
-              雙擊畫面任意處即可退出省電模式
-            </p>
-          </div>
-        </div>
-      )}    </div>
+    </div>
   );
 }
 

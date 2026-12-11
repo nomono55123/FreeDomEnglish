@@ -279,12 +279,16 @@ export function registerAudioChannelPrimer(primer: () => void): () => void {
 }
 
 /**
- * 同步點擊三重解鎖：同時解鎖 iOS Safari 的 AudioContext、SpeechSynthesis 與共享 HTMLAudioElement，
- * 避免後續非同步等待（暖機或 /api/tts 回傳）後因為脫離點擊堆疊而被 Safari 靜音擋播。
+ * 同步點擊通道解鎖：
+ * - includeLocalSpeech = true（本機語音／降級保底）：同時解鎖 AudioContext、SpeechSynthesis 與 <audio>
+ * - includeLocalSpeech = false（純 AI 語音模式）：只解鎖共享 <audio> 媒體管線，絕不送 speechSynthesis(' ') 搶音軌
  */
-export function primeSpeechChannelsSync(): void {
-  primeAudioContextSync();
-  primeSpeechSynthesisSync();
+export function primeSpeechChannelsSync(options?: { includeLocalSpeech?: boolean }): void {
+  const includeLocalSpeech = options?.includeLocalSpeech ?? true;
+  if (includeLocalSpeech) {
+    primeAudioContextSync();
+    primeSpeechSynthesisSync();
+  }
   for (const primer of extraChannelPrimers) {
     try {
       primer();

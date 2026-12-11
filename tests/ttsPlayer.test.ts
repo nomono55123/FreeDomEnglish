@@ -9,6 +9,9 @@ import {
   playTtsBlobOnSharedAudio,
   unlockSharedTtsAudioSync,
   type AudioElementLike,
+  isBackgroundAudioKeepAliveActive,
+  isKeepAliveWarm,
+  setBackgroundAudioKeepAlive,
 } from '../src/lib/ttsPlayer.ts';
 
 test('TtsCircuitBreaker trips after consecutive failures, cools down, and resets on success', () => {
@@ -125,7 +128,7 @@ test('fetchEdgeTtsBlob caches audio, deduplicates concurrent fetches, and fast-t
   assert.equal(breaker.isOpen(), true);
 });
 
-test('getSilentWavDataUrl, unlockSharedTtsAudioSync, and playTtsBlobOnSharedAudio handle lifecycle cleanly', async () => {
+test('getSilentWavDataUrl, unlockSharedTtsAudioSync, playTtsBlobOnSharedAudio (preRollMs + stale onended guard), and keep-alive work cleanly', async () => {
   const wavUrl = getSilentWavDataUrl();
   assert.ok(wavUrl.startsWith('data:audio/wav;base64,UklGR'));
 
@@ -157,19 +160,32 @@ test('getSilentWavDataUrl, unlockSharedTtsAudioSync, and playTtsBlobOnSharedAudi
   assert.equal(unlockSharedTtsAudioSync(fakeAudio), true);
   assert.equal(playCalls, 1);
 
-  const blob = new Blob([new Uint8Array(128)], { type: 'audio/mpeg' });
-  const endPromise = playTtsBlobOnSharedAudio(blob, {
+  // Edge MP3 blob gets padded when preRollMs is set without modifying caller's Blob
+  const edgeFrame = new Uint8Array(144);
+  edgeFrame.set([0xff, 0xf3, 0x64, 0xc4, 0x10, 0x20], 0);
+  const edgeBlob = new Blob([edgeFrame], { type: 'audio/mpeg' });
+  let playedBlobSize = 0;
+
+  const endPromise = playTtsBlobOnSharedAudio(edgeBlob, {
     audio: fakeAudio,
-    createObjectUrl: () => 'blob:mock-1',
+    preRollMs: 500,
+    createObjectUrl: (b) => {
+      playedBlobSize = b.size;
+      return 'blob:mock-1';
+    },
   });
+  // Wait microtask for prependMp3SilenceToBlob slice check
+  await new Promise((r) => setTimeout(r, 15));
   assert.equal(fakeAudio.src, 'blob:mock-1');
   assert.equal(fakeAudio.volume, 1);
+  assert.equal(edgeBlob.size, 144);
+  assert.equal(playedBlobSize, 21 * 144 + 144);
   fakeAudio.onended?.();
   assert.equal(await endPromise, 'ended');
 
   // Caller abort stops playback gracefully with 'stopped'
   const abortCtrl = new AbortController();
-  const abortPromise = playTtsBlobOnSharedAudio(blob, {
+  const abortPromise = playTtsBlobOnSharedAudio(edgeBlob, {
     audio: fakeAudio,
     signal: abortCtrl.signal,
     createObjectUrl: () => 'blob:mock-2',
@@ -177,4 +193,38 @@ test('getSilentWavDataUrl, unlockSharedTtsAudioSync, and playTtsBlobOnSharedAudi
   abortCtrl.abort();
   assert.equal(await abortPromise, 'stopped');
   assert.ok(pauseCalls >= 1);
+
+  // Keep-alive audio tracks active loop & warmup duration
+  let kaPlays = 0;
+  let kaPauses = 0;
+  const fakeKeepAlive: AudioElementLike = {
+    src: '',
+    volume: 1,
+    paused: true,
+    loop: false,
+    currentTime: 0,
+    play: () => {
+      kaPlays += 1;
+      fakeKeepAlive.paused = false;
+      return Promise.resolve();
+    },
+    pause: () => {
+      kaPauses += 1;
+      fakeKeepAlive.paused = true;
+    },
+    onended: null,
+    onerror: null,
+  };
+
+  assert.equal(isBackgroundAudioKeepAliveActive(), false);
+  assert.equal(setBackgroundAudioKeepAlive(true, fakeKeepAlive), true);
+  assert.equal(kaPlays, 1);
+  assert.equal(fakeKeepAlive.loop, true);
+  assert.equal(isBackgroundAudioKeepAliveActive(), true);
+  assert.equal(isKeepAliveWarm(600, Date.now()), false);
+  assert.equal(isKeepAliveWarm(600, Date.now() + 700), true);
+  assert.equal(setBackgroundAudioKeepAlive(false, fakeKeepAlive), false);
+  assert.equal(kaPauses, 1);
+  assert.equal(isBackgroundAudioKeepAliveActive(), false);
+  assert.equal(isKeepAliveWarm(600, Date.now() + 700), false);
 });

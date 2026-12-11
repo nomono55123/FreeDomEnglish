@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   BookmarkCheck,
@@ -15,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { VocabItem } from '../data/mockData';
 import { cancelSpeechIfBusy, primeSpeechChannelsSync } from '../lib/speechWarmup';
-import { stopSharedTtsAudio } from '../lib/ttsPlayer';
+import { setBackgroundAudioKeepAlive, stopSharedTtsAudio } from '../lib/ttsPlayer';
 import { getCachedBuiltinDecks, loadBuiltinDecksForMode } from '../lib/vocabDecks';
 import {
   DAY_MS,
@@ -92,10 +91,12 @@ interface AudioQuizProps {
   playSessionRef: RefObject<number>;
   showToast: (msg: string) => void;
   isPlaying: boolean;
+  isAiAudioActive?: boolean;
   // 必須同步停掉文章朗讀（含 effect cleanup），之後取的 session 才不會被打斷
   stopArticle: () => void;
   onActiveChange: (active: boolean) => void;
   onFlashcardActiveChange?: (active: boolean) => void;
+  onHandsFreePlayingChange?: (playing: boolean) => void;
 }
 
 // 讓進行中的朗讀迴圈失效並停掉目前這一句
@@ -129,9 +130,11 @@ export function AudioQuiz({
   playSessionRef,
   showToast,
   isPlaying,
+  isAiAudioActive = false,
   stopArticle,
   onActiveChange,
   onFlashcardActiveChange,
+  onHandsFreePlayingChange,
 }: AudioQuizProps) {
   const initialDecks = getCachedBuiltinDecks();
   const [ngslData, setNgslData] = useState<BuiltinVocabEntry[]>(initialDecks.ngsl);
@@ -149,12 +152,10 @@ export function AudioQuiz({
   const [passedCount, setPassedCount] = useState<number>(0);
   const [flashResults, setFlashResults] = useState<ListeningResultItem[]>([]);
 
-  // ====== 免看螢幕隨堂考 / 口袋模式狀態 ======
+  // ====== 免看螢幕隨堂考狀態 ======
   const [status, setStatus] = useState<AudioQuizStatus>('idle');
   const [index, setIndex] = useState<number | null>(null);
   const [deck, setDeck] = useState<HandsFreeItem[] | null>(null);
-  const [pocket, setPocket] = useState(false);
-  const [finished, setFinished] = useState({ total: 0, word: '' });
   const posRef = useRef(0);
   const statusRef = useRef<AudioQuizStatus>('idle');
 
@@ -226,8 +227,9 @@ export function AudioQuiz({
       statusRef.current = next;
       setStatus(next);
       onActiveChange(next !== 'idle' || flashPhase === 'active');
+      onHandsFreePlayingChange?.(next === 'playing');
     },
-    [onActiveChange, flashPhase]
+    [onActiveChange, onHandsFreePlayingChange, flashPhase]
   );
 
   useEffect(() => {
@@ -248,7 +250,8 @@ export function AudioQuiz({
     setDeck(null);
     statusRef.current = 'idle';
     setStatus('idle');
-  }, []);
+    onHandsFreePlayingChange?.(false);
+  }, [onHandsFreePlayingChange]);
 
   const pauseQuiz = useCallback(() => {
     if (statusRef.current === 'playing') endSpeechSession(playSessionRef);
@@ -276,46 +279,20 @@ export function AudioQuiz({
       statusRef.current = 'idle';
       onActiveChange(false);
       onFlashcardActiveChange?.(false);
+      onHandsFreePlayingChange?.(false);
     };
-  }, [playSessionRef, onActiveChange, onFlashcardActiveChange]);
+  }, [playSessionRef, onActiveChange, onFlashcardActiveChange, onHandsFreePlayingChange]);
 
-  // 鎖屏／背景時 iOS 會中斷語音，迴圈會無聲跳題：轉暫停，回前景不自動續播
+  // 僅在使用本機 speechSynthesis 時於背景自動暫停；AI 音訊模式可於鎖屏背景持續連播
   useEffect(() => {
     const pauseWhenHidden = () => {
-      if (document.visibilityState === 'hidden' && statusRef.current === 'playing') pauseQuiz();
+      if (!isAiAudioActive && document.visibilityState === 'hidden' && statusRef.current === 'playing') {
+        pauseQuiz();
+      }
     };
     document.addEventListener('visibilitychange', pauseWhenHidden);
     return () => document.removeEventListener('visibilitychange', pauseWhenHidden);
-  }, [pauseQuiz]);
-
-  // 口袋中保持螢幕常亮；念完（idle）就釋放
-  const holdWakeLock = pocket && status !== 'idle';
-  useEffect(() => {
-    if (!holdWakeLock) return;
-    let active = true;
-    let lock: WakeLockSentinel | undefined;
-    const release = (target?: WakeLockSentinel) => {
-      target?.release().catch(() => {});
-    };
-    const request = async () => {
-      try {
-        const next = await navigator.wakeLock?.request('screen');
-        if (!active) return release(next);
-        release(lock);
-        lock = next;
-      } catch {}
-    };
-    const requestWhenVisible = () => {
-      if (document.visibilityState === 'visible') request();
-    };
-    request();
-    document.addEventListener('visibilitychange', requestWhenVisible);
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', requestWhenVisible);
-      release(lock);
-    };
-  }, [holdWakeLock]);
+  }, [pauseQuiz, isAiAudioActive]);
 
   const quizWaitMs = (ms: number, sessionId: number): Promise<boolean> =>
     new Promise((resolve) => {
@@ -330,7 +307,10 @@ export function AudioQuiz({
         ? deck
         : handsFreeEligibleItems.slice();
     if (round.length === 0) return;
-    primeSpeechChannelsSync();
+    primeSpeechChannelsSync({ includeLocalSpeech: !isAiAudioActive });
+    if (isAiAudioActive) {
+      setBackgroundAudioKeepAlive(true);
+    }
     stopArticle();
     stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
@@ -358,39 +338,16 @@ export function AudioQuiz({
     }
 
     if (playSessionRef.current === sessionId) {
-      setFinished({ total: round.length, word: round[round.length - 1].word });
       resetQuiz();
       onActiveChange(flashPhase === 'active');
       showToast('🎉 生字聽覺隨堂考完成！');
     }
   };
 
-  // 不碰文章播放；runHandsFreeQuiz 要直接在點擊事件裡呼叫（iOS 語音解鎖）
-  const enterPocket = () => {
-    const activeRemaining =
-      flashPhase === 'active'
-        ? flashDeck.slice(flashIdx).map((c) => ({
-            id: `hf-${c.key}`,
-            word: c.word,
-            sentenceEn: c.sentenceEn,
-            meaning: c.meaning,
-          }))
-        : undefined;
-    if (status !== 'playing') {
-      runHandsFreeQuiz(status === 'paused', activeRemaining);
-    }
-    setPocket(true);
-  };
-
-  const exitPocket = () => {
-    setPocket(false);
-    showToast('☀️ 已退出省電防誤觸模式');
-  };
-
   // ====== 兩段式盲聽翻卡：進題與重播固定 0.75x 先念目標單字／片語 → 短停 → 英文原句（不播中文） ======
   const playCandidateSequence = useCallback(
     async (candidate: QuizCandidate) => {
-      primeSpeechChannelsSync();
+      primeSpeechChannelsSync({ includeLocalSpeech: !isAiAudioActive });
       stopArticle();
       if (statusRef.current === 'playing') {
         resetQuiz();
@@ -417,12 +374,12 @@ export function AudioQuiz({
         await speakText(sentence, 'en-US', sessionId, FIXED_LISTENING_RATE);
       }
     },
-    [stopArticle, resetQuiz, playSessionRef, speakText, prefetchSpeech]
+    [isAiAudioActive, stopArticle, resetQuiz, playSessionRef, speakText, prefetchSpeech]
   );
 
   const playRevealAudio = useCallback(
     (candidate: QuizCandidate) => {
-      primeSpeechChannelsSync();
+      primeSpeechChannelsSync({ includeLocalSpeech: !isAiAudioActive });
       stopArticle();
       if (statusRef.current === 'playing') {
         resetQuiz();
@@ -432,7 +389,7 @@ export function AudioQuiz({
       const sessionId = ++playSessionRef.current;
       speakText(text, 'en-US', sessionId, FIXED_LISTENING_RATE);
     },
-    [stopArticle, resetQuiz, playSessionRef, speakText]
+    [isAiAudioActive, stopArticle, resetQuiz, playSessionRef, speakText]
   );
 
   const startFlashcardSession = (allowScheduledFuture = false) => {
@@ -561,7 +518,7 @@ export function AudioQuiz({
 
   // 電腦版快速鍵支援（blind：R 重聽、Space/Enter 看答案；revealed：R 重聽句子、1/← 沒聽懂、2/→/Enter 聽懂了）
   useEffect(() => {
-    if (flashPhase !== 'active' || !currentCard || pocket) return;
+    if (flashPhase !== 'active' || !currentCard) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -597,7 +554,6 @@ export function AudioQuiz({
   }, [
     flashPhase,
     currentCard,
-    pocket,
     cardStage,
     handleManualBlindReplay,
     handleRevealCard,
@@ -624,30 +580,6 @@ export function AudioQuiz({
     if (!currentCard) return { matched: false, segments: [] };
     return resolveZhMeaningMask(currentCard.sentenceZh, currentCard.meaning);
   }, [currentCard]);
-
-  const pocketOverlay = pocket
-    ? createPortal(
-        <div
-          data-testid="quiz-pocket"
-          onDoubleClick={exitPocket}
-          className="fixed inset-0 z-[9999] bg-black text-zinc-900 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
-        >
-          <div className="text-xs tracking-widest uppercase">OLED 省電防誤觸模式 · 聽力隨堂考</div>
-          <div className="text-center max-w-sm space-y-3 pointer-events-none">
-            <p className="text-sm font-medium text-zinc-800 break-words">
-              {status === 'idle' ? finished.word : items[index ?? 0]?.word}
-            </p>
-            <p className="text-xs">
-              {status === 'idle'
-                ? `第 ${finished.total} / ${finished.total} 題 · ✓ 完成`
-                : `第 ${(index ?? 0) + 1} / ${items.length} 題 · ${status === 'playing' ? '▶ 朗讀中' : '⏸ 已暫停'}`}
-            </p>
-          </div>
-          <p className="text-xs">雙擊畫面任意處即可退出省電模式</p>
-        </div>,
-        document.body
-      )
-    : null;
 
   const renderHandsFreeControls = (compact = false) => (
     <div className="flex items-center gap-1.5 flex-wrap">
@@ -707,29 +639,16 @@ export function AudioQuiz({
           </button>
         </>
       )}
-      <button
-        type="button"
-        onClick={enterPocket}
-        disabled={status === 'idle' && handsFreeEligibleItems.length === 0 && flashDeck.length === 0}
-        title="純黑省電＋螢幕不休眠＋防誤觸"
-        className={`${
-          compact ? 'text-[11px] px-2.5 py-1' : 'text-xs px-3 py-1.5'
-        } bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 rounded-full disabled:opacity-40 disabled:cursor-default cursor-pointer`}
-      >
-        🌙 口袋
-      </button>
     </div>
   );
 
-  // ====== 視圖 A：聽力設定頁（含免看螢幕／口袋入口） ======
+  // ====== 視圖 A：聽力設定頁（含免看螢幕入口） ======
   if (flashPhase === 'setup') {
     const firstTryFutureSummaryCount = Object.keys(builtinListeningSrs).length;
 
     return (
       <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-5">
-        {pocketOverlay}
-
-        {/* 頂部功能列：保留「免看螢幕」與「口袋」模式 ＋ 固定 0.75x 慢速標示 */}
+        {/* 頂部功能列：保留「免看螢幕」模式 ＋ 固定 0.75x 慢速標示 */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Headphones className="w-5 h-5 text-amber-300" />
@@ -894,7 +813,6 @@ export function AudioQuiz({
 
     return (
       <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-5">
-        {pocketOverlay}
         <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
@@ -971,9 +889,7 @@ export function AudioQuiz({
 
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-950 select-none">
-      {pocketOverlay}
-
-      {/* 頂部控制列：進度條（例 3/15） ＋ 固定 0.75x 標示 ＋ 免看螢幕／口袋模式 */}
+      {/* 頂部控制列：進度條（例 3/15） ＋ 固定 0.75x 標示 ＋ 免看螢幕模式 */}
       <div className="shrink-0 max-w-2xl w-full mx-auto px-4 pt-3 pb-2 space-y-2 border-b border-zinc-900">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
@@ -1249,7 +1165,7 @@ export function AudioQuiz({
                   <button
                     type="button"
                     onClick={() => {
-                      primeSpeechChannelsSync();
+                      primeSpeechChannelsSync({ includeLocalSpeech: !isAiAudioActive });
                       stopArticle();
                       const sessionId = ++playSessionRef.current;
                       speakText(currentCard.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
