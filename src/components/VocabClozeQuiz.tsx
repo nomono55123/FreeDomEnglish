@@ -388,16 +388,16 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-amber-300" />
-            <h2 className="text-xl font-bold text-white">單字拼字練習</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-white">單字拼字練習</h2>
           </div>
-          <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
+          <span className="text-[13px] px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
             自建 {userVocab.length} 字 · 內建已排程 {Object.keys(builtinSrs).length} 字
           </span>
         </div>
 
         <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 sm:p-6 space-y-4">
-          <div className="text-xs text-zinc-400">選擇練習詞庫</div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="text-sm font-medium text-zinc-300">選擇練習詞庫</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {MODE_OPTIONS.map((opt) => {
               const active = mode === opt.id;
               return (
@@ -405,14 +405,14 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => onModeChange(opt.id)}
-                  className={`text-left px-3 py-3 rounded-xl border transition cursor-pointer ${
+                  className={`text-left px-3.5 py-3.5 rounded-xl border transition cursor-pointer ${
                     active
                       ? 'bg-amber-400/15 border-amber-400/60 text-amber-200'
-                      : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                      : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700'
                   }`}
                 >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="text-[11px] opacity-75 mt-1 line-clamp-2 leading-snug">
+                  <div className="text-[15px] font-semibold">{opt.label}</div>
+                  <div className="text-[13px] opacity-80 mt-1 line-clamp-2 leading-snug">
                     {opt.desc}
                   </div>
                 </button>
@@ -421,28 +421,28 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
           </div>
 
           {loadingMode ? (
-            <div className="text-xs text-amber-300 bg-zinc-950/80 border border-zinc-800 rounded-xl px-4 py-3">
+            <div className="text-sm text-amber-300 bg-zinc-950/80 border border-zinc-800 rounded-xl px-4 py-3">
               ⏳ 正在動態載入內建字庫資料...
             </div>
           ) : loadError ? (
-            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3">
+            <div className="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3">
               {loadError}
             </div>
           ) : (
             <>
-              <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="text-zinc-300">
+              <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="text-zinc-200">
                   可抽題詞彙：<span className="font-semibold text-white">{availableCount}</span> /{' '}
                   {poolStats.totalEligible}（新字 {poolStats.freshCount} · 到期複習{' '}
                   {poolStats.dueCount}）
                 </div>
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-[13px] text-zinc-400">
                   40% 新字 + 60% 到期複習（不足自動補滿）
                 </span>
               </div>
 
               {availableCount === 0 ? (
-                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-xs text-emerald-200 leading-relaxed">
+                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-sm text-emerald-200 leading-relaxed">
                   {poolStats.totalEligible === 0
                     ? '目前此模式尚無可拼字測驗的字詞，可切換「日常高頻 NGSL」或「多益核心 TOEIC」開始練習！'
                     : `🎉 已完成目前所有新字與到期複習！下一批複習將於「${formatRelativeReviewTime(
@@ -452,16 +452,16 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               ) : (
                 <div className="space-y-4 pt-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs text-zinc-400">每次題數：</span>
+                    <span className="text-sm text-zinc-300">每次題數：</span>
                     {[5, 10, 15, 20, 30].map((n) => (
                       <button
                         key={n}
                         type="button"
                         onClick={() => onQuestionCountChange(n)}
-                        className={`px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                        className={`px-3.5 py-2 rounded-full text-sm border transition cursor-pointer ${
                           questionCount === n
                             ? 'bg-amber-300 text-zinc-950 border-amber-300 font-semibold'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:text-white'
                         }`}
                       >
                         {n} 題
@@ -477,16 +477,16 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                         onQuestionCountChange(v);
                       }}
                       aria-label="自訂測驗題數"
-                      className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-center text-zinc-200 focus:outline-none focus:border-amber-400/50"
+                      className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-sm text-center text-zinc-100 focus:outline-none focus:border-amber-400/50"
                     />
                   </div>
 
                   <button
                     type="button"
                     onClick={startQuizSession}
-                    className="w-full py-3 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    className="w-full py-3.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-base inline-flex items-center justify-center gap-2 transition cursor-pointer"
                   >
-                    <BookOpen className="w-4 h-4" />
+                    <BookOpen className="w-5 h-5" />
                     開始單字拼字練習（{Math.min(questionCount, availableCount)} 題）
                   </button>
                 </div>
@@ -495,8 +495,8 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
           )}
         </div>
 
-        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-xs text-zinc-400 space-y-1.5 leading-relaxed">
-          <div className="text-zinc-200 font-medium">練習方式說明</div>
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-[13px] text-zinc-400 space-y-1.5 leading-relaxed">
+          <div className="text-zinc-200 font-medium text-sm">練習方式說明</div>
           <p>• 單字與多字片語皆可作答，片語只須連續輸入英文字母（會自動跳過空白），電腦開著中文輸入法也能直接拼。</p>
           <p>• 若點 💡 查看答案，系統會排為明天複習，並把該題塞回本輪尾端重練，直到不靠提示拼對才過關。</p>
         </div>
@@ -510,11 +510,11 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
       <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-5">
         <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
+            <div className="flex items-center gap-2 text-emerald-300 font-bold text-lg">
               <CheckCircle2 className="w-5 h-5" />
               <span>本次 SRS 拼字練習完成！</span>
             </div>
-            <span className="text-xs text-zinc-300">
+            <span className="text-sm text-zinc-200">
               無提示答對 <strong className="text-emerald-300">{correctCount}</strong> /{' '}
               {sessionResults.length} 題
             </span>
@@ -524,14 +524,14 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
             {sessionResults.map((r, i) => (
               <div
                 key={`${r.word}-${i}`}
-                className="flex items-center justify-between gap-2 bg-zinc-950/80 border border-zinc-800/80 rounded-xl px-3.5 py-2.5 text-xs"
+                className="flex items-center justify-between gap-2 bg-zinc-950/80 border border-zinc-800/80 rounded-xl px-4 py-3 text-sm"
               >
                 <div className="min-w-0">
                   <span className="font-mono font-semibold text-white mr-2">{r.word}</span>
-                  <span className="text-zinc-400">{r.meaning}</span>
+                  <span className="text-zinc-300">{r.meaning}</span>
                 </div>
                 <span
-                  className={`shrink-0 text-[11px] px-2.5 py-0.5 rounded-full ${
+                  className={`shrink-0 text-[13px] px-2.5 py-0.5 rounded-full ${
                     r.usedHint
                       ? 'bg-amber-500/15 text-amber-300'
                       : 'bg-emerald-500/15 text-emerald-300'
@@ -547,7 +547,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
             <button
               type="button"
               onClick={() => setSessionPhase('setup')}
-              className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
+              className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium transition cursor-pointer"
             >
               調整詞庫／題數
             </button>
@@ -555,9 +555,9 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               <button
                 type="button"
                 onClick={startQuizSession}
-                className="px-5 py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                className="px-5 py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-sm inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-4 h-4" />
                 再練一輪
               </button>
             )}
@@ -616,7 +616,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
         </button>
 
         <div className="flex-1 space-y-1">
-          <div className="flex items-center justify-between text-[11px] gap-2">
+          <div className="flex items-center justify-between text-[13px] gap-2">
             <div className="flex items-center gap-1.5">
               <span className="text-amber-300 font-semibold">
                 {qIdx < totalUnique
@@ -624,13 +624,13 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   : `尾端重練（剩 ${deck.length - qIdx} 題）`}
               </span>
               {queuedRetryRemaining > 0 && qIdx < totalUnique && (
-                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px]">
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-xs">
                   待重練 +{queuedRetryRemaining}
                 </span>
               )}
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
+              <span className="px-2.5 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-200">
                 {currentQuestion.source === 'user'
                   ? '自建生字'
                   : currentQuestion.tags.includes('ngsl')
@@ -638,7 +638,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   : 'TOEIC 核心'}
               </span>
               {isAnswered && lastAnsweredSrs ? (
-                <span className="px-2 py-0.5 rounded-full bg-teal-500/20 border border-teal-400/40 text-teal-200 font-medium">
+                <span className="px-2.5 py-0.5 rounded-full bg-teal-500/20 border border-teal-400/40 text-teal-200 font-medium">
                   {pendingRequeueOnNext
                     ? '明天複習 · 待會尾端重練'
                     : isRetryRound
@@ -646,12 +646,12 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                     : formatRelativeReviewTime(lastAnsweredSrs.nextReviewAt)}
                 </span>
               ) : isRetryRound ? (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300">
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300">
                   尾端重練（需無提示）
                 </span>
               ) : (
                 <span
-                  className={`px-2 py-0.5 rounded-full ${
+                  className={`px-2.5 py-0.5 rounded-full ${
                     currentQuestion.isTested
                       ? 'bg-sky-500/15 text-sky-300'
                       : 'bg-emerald-500/15 text-emerald-300'
@@ -684,20 +684,20 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
             }`}
           >
             {/* 完整中文句子 + 目標單字中文解釋（看中文拼英文） */}
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {currentQuestion.sentenceZh && (
-                <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
+                <p className="text-lg sm:text-xl font-semibold text-white leading-relaxed">
                   {currentQuestion.sentenceZh}
                 </p>
               )}
-              <div className="text-xs sm:text-sm text-amber-300/95 font-medium leading-relaxed">
+              <div className="text-sm sm:text-base text-amber-300/95 font-medium leading-relaxed">
                 {currentQuestion.meaning}
               </div>
             </div>
 
             <div className="border-t border-zinc-800/80 pt-3 sm:pt-4 space-y-1.5">
               {/* 英文語境例句：作答中挖空，答對瞬間補齊為亮綠色高亮膠囊 */}
-              <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+              <p className="text-lg sm:text-2xl text-zinc-100 leading-relaxed font-medium">
                 {cloze.matchedInSentence ? (
                   <>
                     <span>{cloze.sentenceBefore}</span>
@@ -706,7 +706,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                         {completedWordDisplay}
                       </span>
                     ) : (
-                      <span className="inline-flex items-baseline mx-1 px-2 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-sm sm:text-xl whitespace-pre-wrap">
+                      <span className="inline-flex items-baseline mx-1 px-2 py-0.5 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-200 font-mono text-base sm:text-xl whitespace-pre-wrap">
                         {formatInlineBlankPreview(cloze.expectedWord, typedInput)}
                         {cloze.preservedSuffix && (
                           <span className="text-zinc-300">{cloze.preservedSuffix}</span>
@@ -721,7 +721,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
               </p>
 
               {cloze.baseWordHint && !isAnswered && (
-                <p className="text-[11px] text-sky-300/90">
+                <p className="text-[13px] text-sky-300/90">
                   💡 本句出現詞態變化（原形：{cloze.baseWordHint}，請依句中詞形拼寫）
                 </p>
               )}
@@ -820,12 +820,12 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   >
                     <Lightbulb className="w-4 h-4 text-amber-300" />
                     <span>提示</span>
-                    <kbd className="text-[11px] font-mono text-zinc-400">Tab</kbd>
+                    <kbd className="text-xs font-mono text-zinc-400">Tab</kbd>
                   </button>
                 </div>
 
                 {usedHint ? (
-                  <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="text-sm text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
                     <span>
                       💡 答案：<strong className="font-mono tracking-wide">{cloze.expectedWord}</strong>
                       {isRetryRound
@@ -835,13 +835,13 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                     <button
                       type="button"
                       onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
-                      className="p-1 rounded-full bg-amber-400/20 text-amber-300 shrink-0 cursor-pointer"
+                      className="p-1.5 rounded-full bg-amber-400/20 text-amber-300 shrink-0 cursor-pointer"
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
+                      <Volume2 className="w-4 h-4" />
                     </button>
                   </div>
                 ) : (
-                  <p className="hidden md:block text-[11px] text-zinc-500 text-center">
+                  <p className="hidden md:block text-[13px] text-zinc-500 text-center">
                     直接用實體鍵盤輸入（開著中文輸入法也能直接打英文）· 按 Tab 看提示 · 紅字可按 Backspace 修改
                   </p>
                 )}
@@ -939,7 +939,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                 <button
                   type="button"
                   onClick={() => onSpeakText(cloze.expectedWord, activeSpeechRate)}
-                  className="px-4 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-base inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-lg inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
                 >
                   <span>{cloze.expectedWord}</span>
                   <Volume2 className="w-4 h-4 text-amber-300" />
@@ -949,7 +949,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   type="button"
                   disabled={isCurrentInUserVocab}
                   onClick={() => onSaveToUserVocab(currentQuestion, lastAnsweredSrs || undefined)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 transition ${
+                  className={`px-3.5 py-2 rounded-full text-sm font-medium border inline-flex items-center gap-1.5 transition ${
                     isCurrentInUserVocab
                       ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 cursor-default'
                       : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200 hover:border-amber-400/50 cursor-pointer'
@@ -957,12 +957,12 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                 >
                   {isCurrentInUserVocab ? (
                     <>
-                      <BookmarkCheck className="w-3.5 h-3.5" />
+                      <BookmarkCheck className="w-4 h-4" />
                       已在生字庫
                     </>
                   ) : (
                     <>
-                      <BookmarkPlus className="w-3.5 h-3.5 text-amber-300" />
+                      <BookmarkPlus className="w-4 h-4 text-amber-300" />
                       ＋ 收入自建生字庫
                     </>
                   )}
@@ -977,11 +977,11 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   className={`h-28 sm:h-24 rounded-2xl border flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer ${
                     practiceSlow
                       ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
-                      : 'bg-zinc-950/90 hover:bg-zinc-800/90 border-zinc-800 text-zinc-300'
+                      : 'bg-zinc-950/90 hover:bg-zinc-800/90 border-zinc-800 text-zinc-200'
                   }`}
                 >
                   <Gauge className="w-7 h-7" />
-                  <span className="text-xs font-semibold">
+                  <span className="text-sm font-semibold">
                     {practiceSlow ? '慢速 0.75x' : '正常 1.0x'}
                   </span>
                 </button>
@@ -992,7 +992,7 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   className="h-28 sm:h-24 rounded-2xl bg-zinc-950/90 hover:bg-zinc-800/90 border border-zinc-800 text-zinc-100 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
                 >
                   <Volume2 className="w-7 h-7 text-amber-300" />
-                  <span className="text-xs font-semibold">重聽整句</span>
+                  <span className="text-sm font-semibold">重聽整句</span>
                 </button>
 
                 <button
@@ -1001,13 +1001,13 @@ export const VocabClozeQuiz: React.FC<VocabClozeQuizProps> = ({
                   className="h-28 sm:h-24 rounded-2xl bg-amber-300 hover:bg-amber-200 border border-amber-200 text-zinc-950 flex flex-col items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer shadow-lg shadow-amber-400/10"
                 >
                   <Play className="w-7 h-7 fill-current" />
-                  <span className="text-xs font-bold">
+                  <span className="text-sm font-bold">
                     {qIdx + 1 < deck.length || pendingRequeueOnNext ? '下一題' : '完成結算'}
                   </span>
                 </button>
               </div>
 
-              <p className="hidden md:block text-[11px] text-zinc-500 text-center">
+              <p className="hidden md:block text-[13px] text-zinc-500 text-center">
                 快捷鍵：按 <kbd className="text-zinc-300">Enter</kbd> 或 <kbd className="text-zinc-300">Space</kbd> 進入下一題 · 按 <kbd className="text-zinc-300">R</kbd> 重聽整句
               </p>
             </div>
