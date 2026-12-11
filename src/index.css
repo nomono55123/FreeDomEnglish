@@ -54,11 +54,24 @@
   }
 }
 
-/* HYDROGEN_SAFE_AREA_DARK: 消除 iPhone 頂部狀態列白色色塊，無縫融入暗黑背景 */
+/* HYDROGEN_SAFE_AREA_DARK: 消除 iPhone 頂部與底部狀態列色塊，無縫融入暗黑背景 */
 html, body {
-  background-color: #0c0c0e !important;
+  background-color: #09090b !important;
   color-scheme: dark;
   overscroll-behavior: none;
+}
+
+/* iOS PWA 主畫面獨立模式 (standalone)：100dvh 冷啟動會少算頂／底部安全區高度，導致導覽列下方與彈窗遮罩未貼齊螢幕底緣 */
+@media all and (display-mode: standalone) {
+  html,
+  body,
+  #root {
+    height: 100vh;
+  }
+
+  .app-shell-root {
+    height: 100vh !important;
+  }
 }
 
 @keyframes vocab-correct-pop {

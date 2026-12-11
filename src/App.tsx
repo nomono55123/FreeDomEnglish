@@ -3801,7 +3801,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   const dailyDue = countDailyDueReviews(vocabList, builtinSrs, builtinListeningSrs);
 
   return (
-    <div className="h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
+    <div className="app-shell-root h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
       {toastMsg && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:right-6 md:bottom-6 z-50 pointer-events-none w-max max-w-[calc(100vw-2rem)] sm:max-w-md bg-zinc-800/95 border border-amber-400/30 text-amber-200 text-[13px] sm:text-sm font-medium px-4 py-2 rounded-2xl text-center leading-snug shadow-2xl backdrop-blur ${
