@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { VocabItem } from '../data/mockData';
 import { cancelSpeechIfBusy, primeSpeechChannelsSync } from '../lib/speechWarmup';
+import { clearMediaSession, syncMediaSession } from '../lib/mediaSession';
 import { setBackgroundAudioKeepAlive, stopSharedTtsAudio } from '../lib/ttsPlayer';
 import { getCachedBuiltinDecks, loadBuiltinDecksForMode } from '../lib/vocabDecks';
 import {
@@ -272,11 +273,17 @@ export function AudioQuiz({
     }
   });
 
-  // 卸載（離開練習分頁、登出、換帳號）時停住朗讀迴圈
+  const wasHandsFreeActiveRef = useRef(false);
+
+  // 卸載（離開練習分頁、登出、換帳號）時停住朗讀迴圈並清理隨堂考鎖屏狀態
   useEffect(() => {
     return () => {
       endSpeechSession(playSessionRef);
       statusRef.current = 'idle';
+      if (wasHandsFreeActiveRef.current) {
+        wasHandsFreeActiveRef.current = false;
+        clearMediaSession();
+      }
       onActiveChange(false);
       onFlashcardActiveChange?.(false);
       onHandsFreePlayingChange?.(false);
@@ -343,6 +350,70 @@ export function AudioQuiz({
       showToast('🎉 生字聽覺隨堂考完成！');
     }
   };
+
+  const pauseQuizRef = useRef(pauseQuiz);
+  pauseQuizRef.current = pauseQuiz;
+  const runHandsFreeQuizRef = useRef(runHandsFreeQuiz);
+  runHandsFreeQuizRef.current = runHandsFreeQuiz;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  useEffect(() => {
+    if (status === 'idle') {
+      if (wasHandsFreeActiveRef.current) {
+        wasHandsFreeActiveRef.current = false;
+        if (!isPlaying) clearMediaSession();
+      }
+      return;
+    }
+    wasHandsFreeActiveRef.current = true;
+    const list = itemsRef.current;
+    const curPos = Math.min(Math.max(0, index ?? posRef.current ?? 0), Math.max(0, list.length - 1));
+    const currentItem = list[curPos];
+    syncMediaSession({
+      isActive: true,
+      isPlaying: status === 'playing',
+      title: currentItem
+        ? `${currentItem.word}（第 ${curPos + 1} / ${list.length} 題）`
+        : '免看螢幕隨堂考',
+      artist: currentItem?.meaning || '聽力複習中',
+      album: 'Freedom English 隨堂考',
+      handlers: {
+        onPlay: () => {
+          if (statusRef.current === 'paused') {
+            void runHandsFreeQuizRef.current(true);
+          }
+        },
+        onPause: () => {
+          if (statusRef.current === 'playing') {
+            pauseQuizRef.current();
+          }
+        },
+        onPrev: () => {
+          const round = itemsRef.current;
+          if (round.length === 0) return;
+          const prevIdx = Math.max(0, posRef.current - 1);
+          posRef.current = prevIdx;
+          setIndex(prevIdx);
+          endSpeechSession(playSessionRef);
+          if (statusRef.current === 'playing') {
+            void runHandsFreeQuizRef.current(true, round);
+          }
+        },
+        onNext: () => {
+          const round = itemsRef.current;
+          if (round.length === 0) return;
+          const nextIdx = Math.min(round.length - 1, posRef.current + 1);
+          posRef.current = nextIdx;
+          setIndex(nextIdx);
+          endSpeechSession(playSessionRef);
+          if (statusRef.current === 'playing') {
+            void runHandsFreeQuizRef.current(true, round);
+          }
+        },
+      },
+    });
+  }, [status, index, items.length, isPlaying, playSessionRef]);
 
   // ====== 兩段式盲聽翻卡：進題與重播固定 0.75x 先念目標單字／片語 → 短停 → 英文原句（不播中文） ======
   const playCandidateSequence = useCallback(

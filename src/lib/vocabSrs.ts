@@ -921,3 +921,77 @@ export function extractTypingKeyAction(input: {
   }
   return null;
 }
+
+export interface DailyDueSummary {
+  spellingDue: number;
+  spellingFresh: number;
+  listeningDue: number;
+  listeningFresh: number;
+  totalDue: number;
+}
+
+/**
+ * 統計「今日到期複習」與「尚未測驗的新收藏」數量（涵蓋自建生字 + 已排程之內建詞庫），
+ * 無需載入大型靜態 JSON 詞庫即可於書庫／練習分頁即時顯示今日學習進度。
+ */
+export function countDailyDueReviews(
+  vocabList: VocabItem[],
+  builtinSrs: Record<string, SrsRecord>,
+  builtinListeningSrs: Record<string, ListeningSrsRecord>,
+  nowMs = Date.now()
+): DailyDueSummary {
+  let spellingDue = 0;
+  let spellingFresh = 0;
+  let listeningDue = 0;
+  let listeningFresh = 0;
+
+  const userKeys = new Set<string>();
+  for (const v of vocabList) {
+    const key = normalizeVocabTermKey(v.word);
+    if (!key) continue;
+    userKeys.add(key);
+
+    if (isEligibleQuizCandidate(v)) {
+      if (!v.isTested) {
+        spellingFresh += 1;
+      } else if ((v.nextReviewAt || 0) <= nowMs) {
+        spellingDue += 1;
+      }
+    }
+
+    if (isEligibleListeningCandidate(v)) {
+      if (!isListeningTested(v)) {
+        listeningFresh += 1;
+      } else if ((v.listening_next_review_at || 0) <= nowMs) {
+        listeningDue += 1;
+      }
+    }
+  }
+
+  for (const [rawKey, rec] of Object.entries(builtinSrs || {})) {
+    const key = normalizeVocabTermKey(rawKey);
+    if (!key || userKeys.has(key)) continue;
+    if (rec?.isTested && (rec.nextReviewAt || 0) <= nowMs) {
+      spellingDue += 1;
+    }
+  }
+
+  for (const [rawKey, rec] of Object.entries(builtinListeningSrs || {})) {
+    const key = normalizeVocabTermKey(rawKey);
+    if (!key || userKeys.has(key)) continue;
+    if (rec && (typeof rec.listening_stage === 'number' || (rec.listening_next_review_at || 0) > 0)) {
+      if ((rec.listening_next_review_at || 0) <= nowMs) {
+        listeningDue += 1;
+      }
+    }
+  }
+
+  return {
+    spellingDue,
+    spellingFresh,
+    listeningDue,
+    listeningFresh,
+    totalDue: spellingDue + listeningDue,
+  };
+}
+

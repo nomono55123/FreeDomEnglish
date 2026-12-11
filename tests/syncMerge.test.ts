@@ -191,3 +191,36 @@ test('builtinListeningSrs: the later listening answer wins independently of buil
   assert.deepEqual(merged.builtinListeningSrs, { x: lReset, y: lReset });
 });
 
+test('preferences: newer preferencesUpdatedAt wins across devices cleanly', () => {
+  const older = {
+    speechRateEn: 0.85,
+    speechRateZh: 1.5,
+    readingFontScale: 'standard',
+    voiceEngine: 'ai',
+    preferredEnVoice: 'en_us_female',
+    preferredZhVoice: 'zh_tw_female',
+    pauseGap: 1.2,
+    autoResumeAfterLookup: true,
+    preferencesUpdatedAt: 100,
+  };
+  const newer = {
+    ...older,
+    speechRateEn: 1.15,
+    readingFontScale: 'xlarge',
+    preferencesUpdatedAt: 200,
+  };
+  assert.deepEqual(
+    mergeSyncState(state({ preferences: newer }), state({ preferences: older }), opts()).preferences,
+    newer
+  );
+  assert.deepEqual(
+    mergeSyncState(state({ preferences: older }), state({ preferences: newer }), opts()).preferences,
+    newer
+  );
+  assert.deepEqual(
+    mergeSyncState(state({ preferences: newer }), state(), opts()).preferences,
+    newer
+  );
+});
+
+

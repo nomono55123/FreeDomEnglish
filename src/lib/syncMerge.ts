@@ -15,6 +15,18 @@ export interface SyncArticleLike extends SortableArticleLike {
   quiz?: unknown;
 }
 
+export interface SyncedPreferences {
+  speechRateEn: number;
+  speechRateZh: number;
+  readingFontScale: string;
+  voiceEngine: string;
+  preferredEnVoice: string;
+  preferredZhVoice: string;
+  pauseGap: number;
+  autoResumeAfterLookup: boolean;
+  preferencesUpdatedAt: number;
+}
+
 export interface SyncState<A extends SyncArticleLike, V extends VocabItem> {
   articles: A[];
   vocabList: V[];
@@ -24,6 +36,7 @@ export interface SyncState<A extends SyncArticleLike, V extends VocabItem> {
   quizAnswers: Record<string, Record<number, number>>;
   builtinSrs: Record<string, SrsRecord>;
   builtinListeningSrs?: Record<string, ListeningSrsRecord>;
+  preferences?: SyncedPreferences;
   geminiKey: string;
 }
 
@@ -97,6 +110,18 @@ export function mergeBuiltinListeningSrs(
   return local;
 }
 
+export function mergePreferences(
+  server: SyncedPreferences | undefined,
+  local: SyncedPreferences | undefined
+): SyncedPreferences | undefined {
+  if (!server || typeof server !== 'object') return local;
+  if (!local || typeof local !== 'object') return server;
+  const srvTs = Number(server.preferencesUpdatedAt || 0);
+  const locTs = Number(local.preferencesUpdatedAt || 0);
+  if (locTs > srvTs) return local;
+  return server;
+}
+
 export function mergeGeminiKey(server: string | undefined, local: string): string {
   return local || server || '';
 }
@@ -111,6 +136,7 @@ export function mergeSyncState<A extends SyncArticleLike, V extends VocabItem>(
     server.builtinListeningSrs,
     local.builtinListeningSrs
   );
+  const mergedPreferences = mergePreferences(server.preferences, local.preferences);
   return {
     articles: mergeArticles(server.articles, local.articles, options.translatingIds, options.now),
     vocabList: mergeVocabList(server.vocabList, local.vocabList, options.deletedVocab),
@@ -120,6 +146,7 @@ export function mergeSyncState<A extends SyncArticleLike, V extends VocabItem>(
     quizAnswers: mergeLocalFirst(server.quizAnswers, local.quizAnswers),
     builtinSrs: mergeBuiltinSrs(server.builtinSrs, local.builtinSrs),
     ...(mergedListening !== undefined ? { builtinListeningSrs: mergedListening } : {}),
+    ...(mergedPreferences !== undefined ? { preferences: mergedPreferences } : {}),
     geminiKey: mergeGeminiKey(server.geminiKey, local.geminiKey),
   };
 }
