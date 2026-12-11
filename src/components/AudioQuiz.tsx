@@ -600,10 +600,10 @@ export function AudioQuiz({
           }}
           disabled={handsFreeEligibleItems.length === 0 && flashDeck.length === 0}
           className={`${
-            compact ? 'text-[11px] px-2.5 py-1' : 'text-xs px-3.5 py-1.5'
-          } bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 rounded-full flex items-center gap-1 disabled:opacity-40 disabled:cursor-default cursor-pointer`}
+            compact ? 'text-[13px] px-3 py-1.5' : 'text-sm px-4 py-2'
+          } bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 rounded-full flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-default cursor-pointer`}
         >
-          <Headphones className="w-3.5 h-3.5" />
+          <Headphones className="w-4 h-4" />
           <span>{compact ? '免看螢幕' : '🎧 免看螢幕隨堂考'}</span>
         </button>
       ) : (
@@ -612,17 +612,17 @@ export function AudioQuiz({
             type="button"
             onClick={() => (status === 'playing' ? pauseQuiz() : runHandsFreeQuiz(true))}
             className={`${
-              compact ? 'text-[11px] px-2.5 py-1' : 'text-xs px-3 py-1.5'
-            } bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold rounded-full flex items-center gap-1 cursor-pointer`}
+              compact ? 'text-[13px] px-3 py-1.5' : 'text-sm px-3.5 py-2'
+            } bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold rounded-full flex items-center gap-1.5 cursor-pointer`}
           >
             {status === 'playing' ? (
               <>
-                <Pause className="w-3 h-3 fill-current" />
+                <Pause className="w-3.5 h-3.5 fill-current" />
                 <span>暫停 ({(index ?? 0) + 1}/{items.length})</span>
               </>
             ) : (
               <>
-                <Play className="w-3 h-3 fill-current" />
+                <Play className="w-3.5 h-3.5 fill-current" />
                 <span>繼續 ({(index ?? 0) + 1}/{items.length})</span>
               </>
             )}
@@ -631,10 +631,10 @@ export function AudioQuiz({
             type="button"
             onClick={stopQuiz}
             className={`${
-              compact ? 'text-[11px] px-2 py-1' : 'text-xs px-2.5 py-1.5'
+              compact ? 'text-[13px] px-2.5 py-1.5' : 'text-sm px-3 py-2'
             } bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 rounded-full flex items-center gap-1 cursor-pointer`}
           >
-            <Square className="w-2.5 h-2.5 fill-current" />
+            <Square className="w-3 h-3 fill-current" />
             <span>結束</span>
           </button>
         </>
@@ -652,23 +652,23 @@ export function AudioQuiz({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Headphones className="w-5 h-5 text-amber-300" />
-            <h2 className="text-xl font-bold text-white">單字聽力練習</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-white">單字聽力練習</h2>
           </div>
-          <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
+          <span className="text-[13px] px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
             自建 {vocabList.length} 字 · 內建聽力已排程 {firstTryFutureSummaryCount} 字
           </span>
         </div>
 
         <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-2xl px-4 py-3 flex items-center justify-between gap-2 flex-wrap">
           {renderHandsFreeControls(false)}
-          <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-amber-300/90 font-medium">
+          <span className="text-[13px] px-3 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-amber-300/90 font-medium">
             語速固定 0.75x
           </span>
         </div>
 
         {status !== 'idle' && (
           <div className="bg-zinc-900/90 border border-amber-400/30 rounded-2xl p-4 space-y-2.5">
-            <div className="text-xs text-amber-200 font-medium">
+            <div className="text-sm text-amber-200 font-medium">
               免看螢幕隨堂考進行中（第 {(index ?? 0) + 1} / {items.length} 題）
             </div>
             <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -676,7 +676,7 @@ export function AudioQuiz({
                 <li
                   key={v.id}
                   aria-current={index === idx || undefined}
-                  className={`bg-zinc-950 border rounded-xl px-3 py-2 text-xs font-semibold text-white break-words transition ${
+                  className={`bg-zinc-950 border rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white break-words transition ${
                     index === idx ? 'border-amber-300' : 'border-zinc-800'
                   }`}
                 >
@@ -688,8 +688,8 @@ export function AudioQuiz({
         )}
 
         <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 sm:p-6 space-y-4">
-          <div className="text-xs text-zinc-400">選擇聽力練習詞庫（含單字與多字片語）</div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="text-sm font-medium text-zinc-300">選擇聽力練習詞庫（含單字與多字片語）</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {MODE_OPTIONS.map((opt) => {
               const active = mode === opt.id;
               return (
@@ -697,14 +697,14 @@ export function AudioQuiz({
                   key={opt.id}
                   type="button"
                   onClick={() => onModeChange(opt.id)}
-                  className={`text-left px-3 py-3 rounded-xl border transition cursor-pointer ${
+                  className={`text-left px-3.5 py-3.5 rounded-xl border transition cursor-pointer ${
                     active
                       ? 'bg-amber-400/15 border-amber-400/60 text-amber-200'
-                      : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                      : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700'
                   }`}
                 >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="text-[11px] opacity-75 mt-1 line-clamp-2 leading-snug">
+                  <div className="text-[15px] font-semibold">{opt.label}</div>
+                  <div className="text-[13px] opacity-80 mt-1 line-clamp-2 leading-snug">
                     {opt.desc}
                   </div>
                 </button>
@@ -713,28 +713,28 @@ export function AudioQuiz({
           </div>
 
           {loadingMode ? (
-            <div className="text-xs text-amber-300 bg-zinc-950/80 border border-zinc-800 rounded-xl px-4 py-3">
+            <div className="text-sm text-amber-300 bg-zinc-950/80 border border-zinc-800 rounded-xl px-4 py-3">
               ⏳ 正在動態載入內建字庫資料...
             </div>
           ) : loadError ? (
-            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3">
+            <div className="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3">
               {loadError}
             </div>
           ) : (
             <>
-              <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="text-zinc-300">
+              <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="text-zinc-200">
                   可抽題詞彙：<span className="font-semibold text-white">{availableCount}</span> /{' '}
                   {poolStats.totalEligible}（新字 {poolStats.freshCount} · 聽力到期{' '}
                   {poolStats.dueCount}）
                 </div>
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-[13px] text-zinc-400">
                   40% 新字 + 60% 聽力複習（與拼字排程分開計算）
                 </span>
               </div>
 
               {availableCount === 0 ? (
-                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-xs text-emerald-200 space-y-3 leading-relaxed">
+                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 text-sm text-emerald-200 space-y-3 leading-relaxed">
                   <div>
                     {poolStats.totalEligible === 0
                       ? '目前此模式尚無可練習的生字（可在閱讀頁收藏單字或片語，或切換「日常高頻 NGSL / 多益核心 TOEIC」）。'
@@ -746,7 +746,7 @@ export function AudioQuiz({
                     <button
                       type="button"
                       onClick={() => startFlashcardSession(true)}
-                      className="px-4 py-2 rounded-full bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-semibold text-xs cursor-pointer"
+                      className="px-4 py-2.5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-semibold text-sm cursor-pointer"
                     >
                       仍要全部自由複習（{Math.min(questionCount, poolStats.totalEligible)} 題）
                     </button>
@@ -755,16 +755,16 @@ export function AudioQuiz({
               ) : (
                 <div className="space-y-4 pt-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs text-zinc-400">每次題數：</span>
+                    <span className="text-sm text-zinc-300">每次題數：</span>
                     {[5, 10, 15, 20, 30].map((n) => (
                       <button
                         key={n}
                         type="button"
                         onClick={() => onQuestionCountChange(n)}
-                        className={`px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                        className={`px-3.5 py-2 rounded-full text-sm border transition cursor-pointer ${
                           questionCount === n
                             ? 'bg-amber-300 text-zinc-950 border-amber-300 font-semibold'
-                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:text-white'
                         }`}
                       >
                         {n} 題
@@ -780,16 +780,16 @@ export function AudioQuiz({
                         onQuestionCountChange(v);
                       }}
                       aria-label="自訂聽力題數"
-                      className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-center text-zinc-200 focus:outline-none focus:border-amber-400/50"
+                      className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-sm text-center text-zinc-100 focus:outline-none focus:border-amber-400/50"
                     />
                   </div>
 
                   <button
                     type="button"
                     onClick={() => startFlashcardSession(false)}
-                    className="w-full py-3 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    className="w-full py-3.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-base inline-flex items-center justify-center gap-2 transition cursor-pointer"
                   >
-                    <Volume2 className="w-4 h-4" />
+                    <Volume2 className="w-5 h-5" />
                     開始兩段式盲聽翻卡（{Math.min(questionCount, availableCount)} 題）
                   </button>
                 </div>
@@ -798,8 +798,8 @@ export function AudioQuiz({
           )}
         </div>
 
-        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-xs text-zinc-400 space-y-1.5 leading-relaxed">
-          <div className="text-zinc-200 font-medium">兩段式語境盲聽說明</div>
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-4 text-[13px] text-zinc-400 space-y-1.5 leading-relaxed">
+          <div className="text-zinc-200 font-medium text-sm">兩段式語境盲聽說明</div>
           <p>• 固定 0.75x 慢速，進題自動先播「目標字詞 → 完整英文原句」，點卡片可再手動重播最多 3 次（共聽 4 次，全程不播中文）。</p>
           <p>• 盲聽卡片會顯示挖空後的中英文語境句，先蓋住目標字詞避免直接看字猜題；按「看答案」亮出原句與中文後才可評分。</p>
         </div>
@@ -815,11 +815,11 @@ export function AudioQuiz({
       <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-5">
         <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
+            <div className="flex items-center gap-2 text-emerald-300 font-bold text-lg">
               <CheckCircle2 className="w-5 h-5" />
               <span>本次盲聽翻卡練習完成！</span>
             </div>
-            <span className="text-xs text-zinc-300">
+            <span className="text-sm text-zinc-200">
               一次聽懂 <strong className="text-emerald-300">{firstTryKnownCount}</strong> /{' '}
               {flashResults.length} 題
             </span>
@@ -829,14 +829,14 @@ export function AudioQuiz({
             {flashResults.map((r, i) => (
               <div
                 key={`${r.word}-${i}`}
-                className="flex items-center justify-between gap-2 bg-zinc-950/80 border border-zinc-800/80 rounded-xl px-3.5 py-2.5 text-xs"
+                className="flex items-center justify-between gap-2 bg-zinc-950/80 border border-zinc-800/80 rounded-xl px-4 py-3 text-sm"
               >
                 <div className="min-w-0">
                   <span className="font-mono font-semibold text-white mr-2">{r.word}</span>
-                  <span className="text-zinc-400">{r.meaning}</span>
+                  <span className="text-zinc-300">{r.meaning}</span>
                 </div>
                 <span
-                  className={`shrink-0 text-[11px] px-2.5 py-0.5 rounded-full ${
+                  className={`shrink-0 text-[13px] px-2.5 py-0.5 rounded-full ${
                     !r.firstTryKnown
                       ? 'bg-rose-500/15 text-rose-300'
                       : 'bg-emerald-500/15 text-emerald-300'
@@ -854,16 +854,16 @@ export function AudioQuiz({
             <button
               type="button"
               onClick={() => setFlashPhase('setup')}
-              className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
+              className="px-4 py-2.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium transition cursor-pointer"
             >
               調整詞庫／題數
             </button>
             <button
               type="button"
               onClick={() => startFlashcardSession(availableCount === 0)}
-              className="px-5 py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="px-5 py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-sm inline-flex items-center gap-1.5 transition cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-4 h-4" />
               再練一輪
             </button>
           </div>
@@ -902,23 +902,23 @@ export function AudioQuiz({
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-semibold text-amber-300">
+              <span className="text-sm font-semibold text-amber-300">
                 {flashIdx < totalUnique
                   ? `${flashIdx + 1} / ${totalUnique}`
                   : `尾端重聽（剩 ${flashDeck.length - flashIdx} 題）`}
               </span>
               {queuedRetryRemaining > 0 && flashIdx < totalUnique && (
-                <span className="px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-300 text-[10px]">
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 text-xs">
                   重聽 +{queuedRetryRemaining}
                 </span>
               )}
               {isRetryRound ? (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px]">
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-xs">
                   尾端重聽
                 </span>
               ) : (
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] ${
+                  className={`px-2.5 py-0.5 rounded-full text-xs ${
                     (currentCard.listening_next_review_at || 0) > 0
                       ? 'bg-sky-500/15 text-sky-300'
                       : 'bg-emerald-500/15 text-emerald-300'
@@ -933,7 +933,7 @@ export function AudioQuiz({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-amber-300/90 font-medium">
+            <span className="text-[13px] px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-amber-300/90 font-medium">
               0.75x
             </span>
             {renderHandsFreeControls(true)}
@@ -965,27 +965,27 @@ export function AudioQuiz({
             >
               {/* 頂部詞庫標籤 ＋ 盲聽重播計數條 */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                <div className="flex items-center gap-1.5 text-[13px]">
+                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
                     {currentCard.source === 'user'
                       ? '自建生字'
                       : currentCard.tags.includes('ngsl')
                       ? 'NGSL'
                       : 'TOEIC'}
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                  <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
                     {isPhrase ? '片語' : '單字'}
                   </span>
                 </div>
 
                 <span
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[13px] font-medium border ${
                     remainingManualReplays > 0
                       ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
                       : 'bg-zinc-950 border-zinc-800 text-zinc-400'
                   }`}
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <Volume2 className="w-4 h-4" />
                   {remainingManualReplays > 0
                     ? `點卡片重聽（剩 ${remainingManualReplays} / ${MAX_MANUAL_BLIND_REPLAYS} 次）`
                     : `已聽 ${1 + manualReplaysUsed} / 4 次（請看答案）`}
@@ -996,13 +996,13 @@ export function AudioQuiz({
               <div className="space-y-1.5">
                 {currentCard.sentenceZh ? (
                   zhMask.matched ? (
-                    <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
+                    <p className="text-lg sm:text-xl font-semibold text-white leading-relaxed">
                       {zhMask.segments.map((seg, idx) =>
                         seg.masked ? (
                           <span
                             key={idx}
                             aria-label="遮住的中文目標詞"
-                            className="inline-flex items-center justify-center min-w-[3.2rem] mx-1 px-2 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300/80 text-sm align-baseline"
+                            className="inline-flex items-center justify-center min-w-[3.2rem] mx-1 px-2 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300/80 text-base align-baseline"
                           >
                             ＿＿
                           </span>
@@ -1015,19 +1015,19 @@ export function AudioQuiz({
                     <div className="relative rounded-xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-3 overflow-hidden">
                       <p
                         aria-hidden="true"
-                        className="text-base sm:text-xl font-semibold text-zinc-200 leading-relaxed blur-[6px] opacity-30 select-none pointer-events-none"
+                        className="text-lg sm:text-xl font-semibold text-zinc-200 leading-relaxed blur-[6px] opacity-30 select-none pointer-events-none"
                       >
                         {currentCard.sentenceZh}
                       </p>
                       <div className="absolute inset-0 flex items-center justify-center px-3 text-center">
-                        <span className="text-xs text-zinc-300 bg-zinc-900/90 border border-zinc-700/80 rounded-full px-3 py-1">
+                        <span className="text-[13px] text-zinc-200 bg-zinc-900/90 border border-zinc-700/80 rounded-full px-3.5 py-1.5">
                           中文為意譯已暫時遮蓋防爆雷（按看答案顯示）
                         </span>
                       </div>
                     </div>
                   )
                 ) : (
-                  <p className="text-xs sm:text-sm text-zinc-500">
+                  <p className="text-sm text-zinc-400">
                     （無中文例句，請專注聽英文發音）
                   </p>
                 )}
@@ -1037,38 +1037,38 @@ export function AudioQuiz({
               <div className="border-t border-zinc-800/80 pt-3.5 sm:pt-4">
                 {hasSentenceEn ? (
                   highlightedReveal?.matchedInSentence ? (
-                    <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+                    <p className="text-lg sm:text-2xl text-zinc-100 leading-relaxed font-medium">
                       <span>{highlightedReveal.sentenceBefore}</span>
                       <span
                         aria-label="英文聽力填空位置"
-                        className="inline-flex items-center justify-center gap-1 mx-1.5 px-3 py-0.5 min-w-[5.5rem] rounded-xl bg-amber-400/15 border border-amber-400/45 text-amber-200 font-mono text-sm sm:text-lg align-baseline"
+                        className="inline-flex items-center justify-center gap-1 mx-1.5 px-3 py-0.5 min-w-[5.5rem] rounded-xl bg-amber-400/15 border border-amber-400/45 text-amber-200 font-mono text-base sm:text-lg align-baseline"
                       >
-                        <Headphones className="w-3.5 h-3.5 shrink-0" />
+                        <Headphones className="w-4 h-4 shrink-0" />
                         <span>＿＿＿＿</span>
                       </span>
                       <span>{highlightedReveal.sentenceAfter}</span>
                     </p>
                   ) : (
-                    <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-xs sm:text-sm text-zinc-400 flex items-center gap-2">
+                    <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-sm text-zinc-300 flex items-center gap-2">
                       <Volume2 className="w-4 h-4 text-amber-300 shrink-0" />
                       <span>盲聽完整英文原句中（按「看答案」揭曉文字）</span>
                     </div>
                   )
                 ) : (
-                  <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-xs sm:text-sm text-zinc-400 flex items-center gap-2">
+                  <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800/80 px-4 py-3 text-sm text-zinc-300 flex items-center gap-2">
                     <Volume2 className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>此筆無附帶例句，已播放目標單字／片語本身</span>
                   </div>
                 )}
               </div>
 
-              <div className="text-[11px] text-zinc-500 pt-0.5 flex items-center justify-between gap-2 flex-wrap">
+              <div className="text-[13px] text-zinc-400 pt-0.5 flex items-center justify-between gap-2 flex-wrap">
                 <span>
                   {hasSentenceEn
                     ? '進題自動播「目標字 → 英文原句」· 固定 0.75x'
                     : '進題自動播目標字詞 · 固定 0.75x'}
                 </span>
-                <span className="text-zinc-400">
+                <span className="text-zinc-300">
                   {remainingManualReplays > 0 ? '點擊卡片任意處再聽一次' : '按下方「看答案」對答案'}
                 </span>
               </div>
@@ -1078,25 +1078,25 @@ export function AudioQuiz({
               {/* 上區（與盲聽段對齊）：完整中文例句亮出高亮目標詞 ＋ 黃字完整釋義 */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap pb-1">
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                  <div className="flex items-center gap-1.5 text-[13px]">
+                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
                       {currentCard.source === 'user'
                         ? '自建生字'
                         : currentCard.tags.includes('ngsl')
                         ? 'NGSL'
                         : 'TOEIC'}
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-400">
+                    <span className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
                       {isPhrase ? '片語' : '單字'}
                     </span>
                   </div>
-                  <span className="text-[11px] text-emerald-300/90 font-medium">
+                  <span className="text-[13px] text-emerald-300/90 font-medium">
                     已揭曉 · 請誠實評估剛盲聽是否聽懂
                   </span>
                 </div>
 
                 {currentCard.sentenceZh && (
-                  <p className="text-base sm:text-xl font-semibold text-white leading-relaxed">
+                  <p className="text-lg sm:text-xl font-semibold text-white leading-relaxed">
                     {zhMask.matched
                       ? zhMask.segments.map((seg, idx) =>
                           seg.masked ? (
@@ -1114,7 +1114,7 @@ export function AudioQuiz({
                   </p>
                 )}
 
-                <div className="text-sm sm:text-base font-medium text-amber-300 leading-relaxed">
+                <div className="text-base font-medium text-amber-300 leading-relaxed">
                   {currentCard.meaning}
                 </div>
               </div>
@@ -1127,7 +1127,7 @@ export function AudioQuiz({
                     onClick={() => playRevealAudio(currentCard)}
                     className="w-full text-left rounded-2xl bg-zinc-950/90 hover:bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 p-3.5 sm:p-4 space-y-2 transition cursor-pointer"
                   >
-                    <p className="text-base sm:text-2xl text-zinc-100 leading-relaxed font-medium">
+                    <p className="text-lg sm:text-2xl text-zinc-100 leading-relaxed font-medium">
                       {highlightedReveal?.matchedInSentence ? (
                         <>
                           <span>{highlightedReveal.sentenceBefore}</span>
@@ -1140,8 +1140,8 @@ export function AudioQuiz({
                         <span>{currentCard.sentenceEn}</span>
                       )}
                     </p>
-                    <div className="text-[11px] text-amber-300/90 inline-flex items-center gap-1 font-medium">
-                      <Volume2 className="w-3.5 h-3.5" />
+                    <div className="text-[13px] text-amber-300/90 inline-flex items-center gap-1.5 font-medium">
+                      <Volume2 className="w-4 h-4" />
                       <span>點擊原句重聽（不限次數 · 0.75x）</span>
                     </div>
                   </button>
@@ -1149,11 +1149,11 @@ export function AudioQuiz({
                   <button
                     type="button"
                     onClick={() => playRevealAudio(currentCard)}
-                    className="w-full text-left rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-amber-400/40 p-3.5 text-xs text-zinc-400 flex items-center justify-between cursor-pointer"
+                    className="w-full text-left rounded-2xl bg-zinc-950/90 border border-zinc-800 hover:border-amber-400/40 p-3.5 text-sm text-zinc-300 flex items-center justify-between cursor-pointer"
                   >
                     <span>此筆無附帶例句（重聽目標字詞 · 0.75x）</span>
                     <span className="text-amber-300 inline-flex items-center gap-1 shrink-0">
-                      <Volume2 className="w-3.5 h-3.5" /> 重聽
+                      <Volume2 className="w-4 h-4" /> 重聽
                     </span>
                   </button>
                 )}
@@ -1170,14 +1170,14 @@ export function AudioQuiz({
                       const sessionId = ++playSessionRef.current;
                       speakText(currentCard.word, 'en-US', sessionId, FIXED_LISTENING_RATE);
                     }}
-                    className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-base sm:text-lg inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono font-bold text-lg inline-flex items-center gap-2 hover:bg-amber-400/30 transition cursor-pointer"
                     aria-label="播放目標字詞發音"
                   >
                     <span>{currentCard.word}</span>
                     <Volume2 className="w-4 h-4 text-amber-300" />
                   </button>
                   {currentCard.phonetic && (
-                    <span className="text-xs text-zinc-400 font-mono">
+                    <span className="text-sm text-zinc-400 font-mono">
                       {currentCard.phonetic}
                     </span>
                   )}
@@ -1187,7 +1187,7 @@ export function AudioQuiz({
                   type="button"
                   disabled={isCurrentInUserVocab}
                   onClick={() => onSaveToUserVocab(currentCard)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 transition shrink-0 ${
+                  className={`px-3.5 py-2 rounded-full text-sm font-medium border inline-flex items-center gap-1.5 transition shrink-0 ${
                     isCurrentInUserVocab
                       ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 cursor-default'
                       : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-700 text-zinc-200 hover:border-amber-400/50 cursor-pointer'
@@ -1195,12 +1195,12 @@ export function AudioQuiz({
                 >
                   {isCurrentInUserVocab ? (
                     <>
-                      <BookmarkCheck className="w-3.5 h-3.5" />
+                      <BookmarkCheck className="w-4 h-4" />
                       已在生字庫
                     </>
                   ) : (
                     <>
-                      <BookmarkPlus className="w-3.5 h-3.5 text-amber-300" />
+                      <BookmarkPlus className="w-4 h-4 text-amber-300" />
                       ＋ 收入自建生字庫
                     </>
                   )}
@@ -1230,8 +1230,8 @@ export function AudioQuiz({
                 onClick={() => handleGradeCard(false)}
                 className="h-16 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 active:scale-[0.98] border border-rose-400/50 text-rose-100 flex flex-col items-center justify-center transition cursor-pointer"
               >
-                <span className="text-sm sm:text-base font-bold">沒聽懂 / 假懂</span>
-                <span className="text-[11px] text-rose-300/90">明天重考・本輪尾端再聽</span>
+                <span className="text-base font-bold">沒聽懂 / 假懂</span>
+                <span className="text-[13px] text-rose-300/90">明天重考・本輪尾端再聽</span>
               </button>
 
               <button
@@ -1239,8 +1239,8 @@ export function AudioQuiz({
                 onClick={() => handleGradeCard(true)}
                 className="h-16 rounded-2xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] border border-emerald-300 text-zinc-950 flex flex-col items-center justify-center shadow-lg shadow-emerald-400/10 transition cursor-pointer"
               >
-                <span className="text-sm sm:text-base font-bold">聽懂了</span>
-                <span className="text-[11px] text-emerald-950/80 font-medium">
+                <span className="text-base font-bold">聽懂了</span>
+                <span className="text-[13px] text-emerald-950/80 font-medium">
                   {isRetryRound
                     ? `重聽過關（維持明天 ${formatRelativeReviewTime(Date.now() + DAY_MS).replace('複習', '')}）`
                     : `${previewNextDays} 天後複習`}
@@ -1248,7 +1248,7 @@ export function AudioQuiz({
               </button>
             </div>
           )}
-          <p className="hidden md:block text-[11px] text-zinc-500 text-center">
+          <p className="hidden md:block text-[13px] text-zinc-500 text-center">
             {cardStage === 'blind'
               ? '快捷鍵：R 重聽（上限 3 次）· Space / Enter 看答案'
               : '快捷鍵：R 重聽 · ← / 1 沒聽懂 · → / 2 / Enter 聽懂了'}
