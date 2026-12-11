@@ -14,9 +14,9 @@ export function escapeHtml(str: string): string {
 }
 
 export function buildPdfFilename(title?: string, titleEn?: string): string {
-  const base = (title || titleEn || '').trim() || 'Hydrogen_精讀講義';
+  const base = (title || titleEn || '').trim() || 'Freedom_English_精讀講義';
   const safe = base.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60);
-  return `${safe || 'Hydrogen_精讀講義'}.pdf`;
+  return `${safe || 'Freedom_English_精讀講義'}.pdf`;
 }
 
 export interface ExportDocumentParams {

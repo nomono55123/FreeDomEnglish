@@ -89,9 +89,9 @@ export function syncMediaSession(options: {
   }
 
   const metaInit: MediaMetadataInitLike = {
-    title: options.title || 'Hydrogen',
-    artist: options.artist || 'Hydrogen',
-    album: options.album || 'Hydrogen 雙語有聲書',
+    title: options.title || 'Freedom English',
+    artist: options.artist || 'Freedom English',
+    album: options.album || 'Freedom English 雙語有聲書',
   };
 
   try {

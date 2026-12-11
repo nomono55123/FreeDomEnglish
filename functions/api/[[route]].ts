@@ -347,6 +347,7 @@ export const onRequest = async (context: {
             quizAnswers: seedData.quizAnswers || {},
             builtinSrs: seedData.builtinSrs || {},
             builtinListeningSrs: seedData.builtinListeningSrs || {},
+            ...(seedData.preferences ? { preferences: seedData.preferences } : {}),
             geminiKey: seedData.geminiKey || '',
             lastDeletedAt: seedData.lastDeletedAt || 0,
             updatedAt: Date.now(),
