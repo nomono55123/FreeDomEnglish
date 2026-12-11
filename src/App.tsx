@@ -14,7 +14,21 @@ import {
   parseTranslationBatchResponse,
 } from './lib/articleTranslate';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
-import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
+import { filterFeedItems } from './lib/easyEnglish';
+import {
+  type DifficultyLevel,
+  type FeedSource,
+  type FeedTopicTab,
+  type TopicCategory,
+  PINNED_FEEDS_STORAGE_KEY,
+  RSS_FEEDS,
+  TOPIC_LIST,
+  filterFeedCatalog,
+  getAvailableLibraryTopics,
+  inferTopicFromArticle,
+  normalizePinnedFeedUrls,
+  pickShuffledFeeds,
+} from './lib/feedCatalog';
 import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
 import { validateArticleQuality } from './lib/articleQuality';
 import {
@@ -175,6 +189,7 @@ import {
   PanelRightOpen,
   Search,
   Timer,
+  Dices,
 } from 'lucide-react';
 import { normalizeSourceUrlInput } from './lib/pdfExport';
 import {
@@ -188,8 +203,6 @@ import {
 type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
 type TabType = 'player' | 'library' | 'vocab' | 'practice' | 'notes';
-type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
-type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事' | '簡易英文';
 type SleepTimerMode = 'off' | '15m' | '30m' | 'end_of_article';
 
 const PAUSE_GAP_STORAGE_KEY = 'hydrogen_pause_gap_v1';
@@ -200,101 +213,6 @@ const normalizePauseGap = (val: unknown): number => {
   if (!Number.isFinite(num)) return 1.2;
   return Math.min(4.0, Math.max(0.2, Math.round(num * 10) / 10));
 };
-
-interface FeedSource {
-  name: string;
-  url: string;
-  topic: TopicCategory;
-  hintLevel: DifficultyLevel;
-}
-
-const RSS_FEEDS: FeedSource[] = [
-  // 🧠 心理與人性思辨
-  {
-    name: 'NPR Health & Life（身心健康、習慣與生活心理）',
-    url: 'https://feeds.npr.org/1128/rss.xml',
-    topic: '心理人性',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'Aeon Essays（深度哲學、心理學與人性長文）',
-    url: 'https://aeon.co/feed.rss',
-    topic: '心理人性',
-    hintLevel: 'Hard',
-  },
-  // 🔬 科學與大腦奧秘
-  {
-    name: 'ScienceDaily — Mind & Brain（大腦與行為科學）',
-    url: 'https://www.sciencedaily.com/rss/mind_brain.xml',
-    topic: '科學大腦',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'ScienceDaily — Strange & Offbeat（新奇科學發現）',
-    url: 'https://www.sciencedaily.com/rss/strange_offbeat.xml',
-    topic: '科學大腦',
-    hintLevel: 'Med',
-  },
-  // 📈 金融、經濟與市場心理
-  {
-    name: 'NPR Business（商業趨勢、職場與經濟故事）',
-    url: 'https://feeds.npr.org/1006/rss.xml',
-    topic: '金融經濟',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'The Conversation（學者剖析經濟、金融與社會趨勢）',
-    url: 'https://theconversation.com/us/articles.atom',
-    topic: '金融經濟',
-    hintLevel: 'Hard',
-  },
-  // 🌍 國際視野與文化物語
-  {
-    name: 'NPR Stories（深度人物與文化故事）',
-    url: 'https://feeds.npr.org/1001/rss.xml',
-    topic: '國際物語',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'BBC News（全球深度文字報導）',
-    url: 'https://feeds.bbci.co.uk/news/world/rss.xml',
-    topic: '國際物語',
-    hintLevel: 'Med',
-  },
-  // 🌐 國際時事（全球地緣政治、能源石油、世界股市）
-  {
-    name: 'Al Jazeera World（全球地緣政治、俄烏與能源局勢）',
-    url: 'https://www.aljazeera.com/xml/rss/all.xml',
-    topic: '國際時事',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'CNBC World Markets（世界股市、原油與全球總經）',
-    url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362',
-    topic: '國際時事',
-    hintLevel: 'Med',
-  },
-  // 🌱 簡易英文
-  {
-    name: 'VOA Learning English - All About America（美國之音慢速簡易英文）',
-    url: 'https://learningenglish.voanews.com/api/zbmroml-vomx-tpeqboo_',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'Breaking News English（分級時事英文）',
-    url: 'https://breakingnewsenglish.com/rss.xml',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'News in Levels（分級新聞，僅 Level 1）',
-    url: 'https://www.newsinlevels.com/feed/',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-];
-const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事', '簡易英文'];
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
 const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = false): DifficultyLevel => {
@@ -318,30 +236,6 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
   if (avgWordsPerSentence > 20 || longWordRatio >= 0.20) return 'Hard';
   if (avgWordsPerSentence < 14 && longWordRatio < 0.15) return 'Easy';
   return 'Med';
-};
-
-// 依文章內容與來源推斷四大興趣主題標籤
-const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): TopicCategory => {
-  if (fallbackTopic) return fallbackTopic;
-  if (isEasyEnglishSource(art.sourceUrl)) return '簡易英文';
-  const rawText = `${art.title || ''} ${art.sourceUrl || ''}`.toLowerCase();
-  if (/aljazeera|ukraine|russia|oil|crude|opec|global market|geopolitic|nato|tariff|gaza|israel|iran|world economy/.test(rawText)) {
-    return '國際時事';
-  }
-  const existing = (art as any).topic as TopicCategory | undefined;
-  if (existing && TOPIC_LIST.includes(existing)) return existing;
-
-  const text = `${art.title} ${art.titleEn || ''} ${art.summary} ${art.sourceUrl || ''}`.toLowerCase();
-  if (/brain|sleep|memory|neuro|science|quantum|climate|oscillation|el nino|cell|基因|大腦|睡眠|科學|氣候/.test(text)) {
-    return '科學大腦';
-  }
-  if (/market|economy|economic|bank|stock|trade|finance|inflation|投資|經濟|金融|市場/.test(text)) {
-    return '金融經濟';
-  }
-  if (/mind|psych|habit|meaning|human|emotion|behavior|哲學|心理|人性|習慣|意義/.test(text)) {
-    return '心理人性';
-  }
-  return '國際物語';
 };
 
 const normalizeDifficultyBadge = (rawLevel: string | undefined, sentences: { en: string }[]): DifficultyLevel => {
@@ -640,10 +534,21 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [importTitle, setImportTitle] = useState('');
   const [importText, setImportText] = useState('');
-  const [importTopic, setImportTopic] = useState<TopicCategory>('心理人性');
+  const [importTopic, setImportTopic] = useState<TopicCategory>('健康');
   const [simplifyLevel, setSimplifyLevel] = useState(false);
   const [isImportingAI, setIsImportingAI] = useState(false);
   const [fetchingFeedUrl, setFetchingFeedUrl] = useState<string | null>(null);
+  const [isRandomFetching, setIsRandomFetching] = useState(false);
+  const [pinnedFeedUrls, setPinnedFeedUrls] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_FEEDS_STORAGE_KEY);
+      return raw ? normalizePinnedFeedUrls(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [feedTopicTab, setFeedTopicTab] = useState<FeedTopicTab>('all');
+  const [feedLevelFilter, setFeedLevelFilter] = useState<'all' | DifficultyLevel>('all');
 
   const [isRecordingNote, setIsRecordingNote] = useState(false);
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
@@ -699,6 +604,8 @@ export default function App() {
   pauseGapRef.current = pauseGap;
   const autoResumeAfterLookupRef = useRef<boolean>(autoResumeAfterLookup);
   autoResumeAfterLookupRef.current = autoResumeAfterLookup;
+  const pinnedFeedUrlsRef = useRef<string[]>(pinnedFeedUrls);
+  pinnedFeedUrlsRef.current = pinnedFeedUrls;
   const preferencesUpdatedAtRef = useRef<number>(preferencesUpdatedAt);
 
   useEffect(() => {
@@ -713,6 +620,9 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(PAUSE_GAP_STORAGE_KEY, String(pauseGap)); } catch {}
   }, [pauseGap]);
+  useEffect(() => {
+    try { localStorage.setItem(PINNED_FEEDS_STORAGE_KEY, JSON.stringify(pinnedFeedUrls)); } catch {}
+  }, [pinnedFeedUrls]);
   useEffect(() => {
     try { localStorage.setItem(PREFS_UPDATED_AT_STORAGE_KEY, String(preferencesUpdatedAt)); } catch {}
   }, [preferencesUpdatedAt]);
@@ -733,6 +643,7 @@ export default function App() {
     preferredZhVoice: preferredZhVoiceRef.current,
     pauseGap: pauseGapRef.current,
     autoResumeAfterLookup: autoResumeAfterLookupRef.current,
+    pinnedFeedUrls: pinnedFeedUrlsRef.current,
     preferencesUpdatedAt: preferencesUpdatedAtRef.current,
   });
 
@@ -748,6 +659,9 @@ export default function App() {
     const nextZhVoice = normalizeVoicePreference('zh-TW', mergedPrefs.preferredZhVoice, availableVoices, nextEngine);
     const nextPauseGap = normalizePauseGap(mergedPrefs.pauseGap);
     const nextAutoResume = Boolean(mergedPrefs.autoResumeAfterLookup);
+    const nextPinnedFeeds = Array.isArray(mergedPrefs.pinnedFeedUrls)
+      ? normalizePinnedFeedUrls(mergedPrefs.pinnedFeedUrls)
+      : null;
     speechRateEnRef.current = nextEnRate;
     speechRateZhRef.current = nextZhRate;
     readingFontScaleRef.current = nextScale;
@@ -756,6 +670,9 @@ export default function App() {
     preferredZhVoiceRef.current = nextZhVoice;
     pauseGapRef.current = nextPauseGap;
     autoResumeAfterLookupRef.current = nextAutoResume;
+    if (nextPinnedFeeds !== null) {
+      pinnedFeedUrlsRef.current = nextPinnedFeeds;
+    }
     preferencesUpdatedAtRef.current = nextTs;
     setSpeechRateEn(nextEnRate);
     setSpeechRateZh(nextZhRate);
@@ -765,7 +682,25 @@ export default function App() {
     setPreferredZhVoice(nextZhVoice);
     setPauseGap(nextPauseGap);
     setAutoResumeAfterLookup(nextAutoResume);
+    if (nextPinnedFeeds !== null) {
+      setPinnedFeedUrls(nextPinnedFeeds);
+    }
     setPreferencesUpdatedAt(nextTs);
+  };
+
+  const togglePinnedFeed = (feedUrl: string) => {
+    const next = pinnedFeedUrlsRef.current.includes(feedUrl)
+      ? pinnedFeedUrlsRef.current.filter((u) => u !== feedUrl)
+      : normalizePinnedFeedUrls([...pinnedFeedUrlsRef.current, feedUrl]);
+    pinnedFeedUrlsRef.current = next;
+    setPinnedFeedUrls(next);
+    touchPrefsUpdatedAt();
+  };
+
+  const openFeedModal = () => {
+    setFeedTopicTab(pinnedFeedUrlsRef.current.length > 0 ? 'favorites' : 'all');
+    setFeedLevelFilter('all');
+    setShowFeedModal(true);
   };
 
   const updateSpeechRateEn = (rate: number) => {
@@ -1364,6 +1299,7 @@ export default function App() {
     preferredZhVoice,
     pauseGap,
     autoResumeAfterLookup,
+    pinnedFeedUrls,
     preferencesUpdatedAt,
     geminiKey,
     authSession?.username,
@@ -2723,7 +2659,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     rawEnglishContent: string,
     shouldSimplify = false,
     sourceUrl?: string,
-    topic: TopicCategory = '國際物語',
+    topic: TopicCategory = '國際',
     publishedAt?: number
   ) => {
     const cleanKey = geminiKey.trim();
@@ -2811,99 +2747,140 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     } as Article;
   };
 
+  const tryFetchSingleFeedArticle = async (
+    feed: FeedSource
+  ): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'no_new' | 'feed_error'; detail: string }
+  > => {
+    const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
+    const data = await res.json();
+
+    const feedItems: any[] =
+      data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
+    if (feedItems.length === 0) {
+      return { ok: false, reason: 'feed_error', detail: data.error || '請稍後再試' };
+    }
+
+    const textArticles = feedItems.filter(
+      (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
+    );
+    const candidates = textArticles.length > 0 ? textArticles : feedItems;
+
+    const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+    const recentTitles = [
+      ...articles.map((a) => a.titleEn || a.title),
+      ...fetchedHistory.filter((h) => h.fetchedAt >= sevenDaysAgo).map((h) => h.title),
+    ].filter(Boolean);
+
+    let chosenItem: any = null;
+    let fullEnglishText = '';
+    let skippedDup = 0;
+    let skippedTopic = 0;
+    let skippedQuality = 0;
+
+    for (const item of candidates) {
+      if (isAlreadySeenArticle(item, articles, fetchedHistory)) {
+        skippedDup++;
+        continue;
+      }
+      if (isSimilarTopicTitle(item.title || '', recentTitles)) {
+        skippedTopic++;
+        continue;
+      }
+      try {
+        const artRes = await fetchWithTimeout(
+          `/api/article?url=${encodeURIComponent(item.link)}`,
+          {},
+          10000
+        );
+        if (artRes.ok) {
+          const artData = await artRes.json();
+          if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
+            const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
+            const quality = validateArticleQuality(bodySentences);
+            if (quality.ok) {
+              chosenItem = item;
+              fullEnglishText = quality.wasClipped
+                ? `${item.title}.\n\n${quality.clippedSentences.join(' ')}`
+                : `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
+              break;
+            }
+          }
+        }
+      } catch {
+        // 換下一篇檢查
+      }
+      skippedQuality++;
+    }
+
+    if (!chosenItem) {
+      return {
+        ok: false,
+        reason: 'no_new',
+        detail: `略過 ${skippedDup} 篇已讀、${skippedTopic} 篇相似題材、${skippedQuality} 篇非完整正文`,
+      };
+    }
+
+    const articleSourceUrl: string = chosenItem.link || feed.url;
+    const newArt = await processAndAddArticle(
+      chosenItem.title,
+      fullEnglishText,
+      false,
+      articleSourceUrl,
+      feed.topic,
+      typeof chosenItem.publishedAt === 'number' ? chosenItem.publishedAt : undefined
+    );
+    setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
+    setFetchedHistory((prev) =>
+      recordFetchedHistory(prev, { url: articleSourceUrl, title: chosenItem.title })
+    );
+    setCurrentArticleId(newArt.id);
+    setCurrentIndex(0);
+    setShowFeedModal(false);
+    setActiveTab('player');
+    showToast(`🌐 已載入【${feed.topic} · ${newArt.level}】（共 ${newArt.sentences.length} 句）`);
+    return { ok: true };
+  };
+
   const handleFetchFromWeb = async (feed: FeedSource) => {
     setFetchingFeedUrl(feed.url);
     try {
-      showToast(`📡 正在抓取【${feed.topic}】最新完整報導...`);
-      const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
-      const data = await res.json();
-
-      const feedItems: any[] = data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
-      if (feedItems.length > 0) {
-        const textArticles = feedItems.filter(
-          (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
-        );
-        const candidates = textArticles.length > 0 ? textArticles : feedItems;
-
-        const sevenDaysAgo = Date.now() - 7 * 86_400_000;
-        const recentTitles = [
-          ...articles.map((a) => a.titleEn || a.title),
-          ...fetchedHistory.filter((h) => h.fetchedAt >= sevenDaysAgo).map((h) => h.title),
-        ].filter(Boolean);
-
-        let chosenItem: any = null;
-        let fullEnglishText = '';
-        let skippedDup = 0;
-        let skippedTopic = 0;
-        let skippedQuality = 0;
-
-        for (const item of candidates) {
-          if (isAlreadySeenArticle(item, articles, fetchedHistory)) {
-            skippedDup++;
-            continue;
-          }
-          if (isSimilarTopicTitle(item.title || '', recentTitles)) {
-            skippedTopic++;
-            continue;
-          }
-          try {
-            const artRes = await fetchWithTimeout(
-              `/api/article?url=${encodeURIComponent(item.link)}`,
-              {},
-              10000
-            );
-            if (artRes.ok) {
-              const artData = await artRes.json();
-              if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
-                const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
-                const quality = validateArticleQuality(bodySentences);
-                if (quality.ok) {
-                  chosenItem = item;
-                  fullEnglishText = quality.wasClipped
-                    ? `${item.title}.\n\n${quality.clippedSentences.join(' ')}`
-                    : `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
-                  break;
-                }
-              }
-            }
-          } catch {
-            // 換下一篇檢查
-          }
-          skippedQuality++;
+      showToast(`📡 正在抓取【${feed.topic} · ${feed.name}】...`);
+      const result = await tryFetchSingleFeedArticle(feed);
+      if (!result.ok) {
+        if (result.reason === 'no_new') {
+          showToast(`⚠️ 此來源暫無可抓的新文章（${result.detail}）`);
+        } else {
+          showToast(`⚠️ 無法取得該頻道內容（${result.detail}）`);
         }
-
-        if (!chosenItem) {
-          showToast(
-            `⚠️ 此來源暫無可抓的新文章（略過 ${skippedDup} 篇已讀、${skippedTopic} 篇相似題材、${skippedQuality} 篇非完整正文）`
-          );
-          return;
-        }
-
-        const articleSourceUrl: string = chosenItem.link || feed.url;
-        const newArt = await processAndAddArticle(
-          chosenItem.title,
-          fullEnglishText,
-          false,
-          articleSourceUrl,
-          feed.topic,
-          typeof chosenItem.publishedAt === 'number' ? chosenItem.publishedAt : undefined
-        );
-        setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
-        setFetchedHistory((prev) =>
-          recordFetchedHistory(prev, { url: articleSourceUrl, title: chosenItem.title })
-        );
-        setCurrentArticleId(newArt.id);
-        setCurrentIndex(0);
-        setShowFeedModal(false);
-        setActiveTab('player');
-        showToast(`🌐 已載入【${feed.topic} · ${newArt.level}】（共 ${newArt.sentences.length} 句）`);
-      } else {
-        showToast(`⚠️ 無法取得該頻道內容（${data.error || '請稍後再試'}）`);
       }
     } catch {
       showToast('⚠️ 抓取發生異常，請確認伺服器是否正在運行');
     } finally {
       setFetchingFeedUrl(null);
+    }
+  };
+
+  const handleFetchRandomFeed = async (candidates: readonly FeedSource[]) => {
+    if (candidates.length === 0 || fetchingFeedUrl !== null) return;
+    const shuffled = pickShuffledFeeds(candidates).slice(0, 6);
+    setIsRandomFetching(true);
+    try {
+      for (const feed of shuffled) {
+        setFetchingFeedUrl(feed.url);
+        showToast(`🎲 隨機挑選中：【${feed.topic} · ${feed.name}】...`);
+        try {
+          const result = await tryFetchSingleFeedArticle(feed);
+          if (result.ok) return;
+        } catch {
+          // 嘗試下一個候選來源
+        }
+      }
+      showToast('⚠️ 目前篩選條件下的來源暫無可抓的新文章，可切換分類或難度再試');
+    } finally {
+      setFetchingFeedUrl(null);
+      setIsRandomFetching(false);
     }
   };
 
@@ -3032,7 +3009,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   };
 
   const copyNotionMarkdown = () => {
-    const artTopic = (currentArticle as any).topic || '國際物語';
+    const artTopic = inferTopicFromArticle(currentArticle);
     const md = buildNotionMarkdown({
       article: currentArticle,
       noteText: userNotes[currentArticle.id] || '',
@@ -3069,7 +3046,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     setIsPlaying(false);
     try { window.speechSynthesis.cancel(); } catch {}
 
-    const artTopic = (currentArticle as any).topic || '國際物語';
+    const artTopic = inferTopicFromArticle(currentArticle);
     const safeFilename = buildPdfFilename(currentArticle.title, currentArticle.titleEn);
     const bodyHtml = buildPdfBodyHtml({
       article: currentArticle,
@@ -3797,6 +3774,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     librarySortOrder
   );
 
+  const availableLibraryTopics = getAvailableLibraryTopics(articles);
+  const displayedLibraryTopics =
+    topicFilter !== 'all' && !availableLibraryTopics.includes(topicFilter)
+      ? [...availableLibraryTopics, topicFilter]
+      : availableLibraryTopics;
+
   const filteredVocab = vocabList.filter((v) => matchesVocabSearch(v, vocabSearch));
   const dailyDue = countDailyDueReviews(vocabList, builtinSrs, builtinListeningSrs);
 
@@ -3892,73 +3875,271 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         </div>
       )}
 
-      {/* 六大興趣主題抓外媒彈窗 */}
-      {showFeedModal && (
-        <div
-          onClick={() => setShowFeedModal(false)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg md:max-w-4xl bg-zinc-900 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xl font-bold text-white flex items-center gap-2">
-                <Globe className="w-5 h-5 text-amber-300" />
-                依興趣主題抓取英文長文
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowFeedModal(false)}
-                aria-label="關閉抓外媒彈窗"
-                className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-sm text-zinc-300 leading-relaxed">
-              依你的六大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-semibold">Easy</span> / <span className="text-amber-300 font-semibold">Med</span> / <span className="text-rose-300 font-semibold">Hard</span> 難度標籤。
-            </p>
+      {/* 抓外媒文章探索彈窗 */}
+      {showFeedModal && (() => {
+        const pinnedSet = new Set(pinnedFeedUrls);
+        const visibleFeeds = filterFeedCatalog(RSS_FEEDS, {
+          topicTab: feedTopicTab,
+          levelFilter: feedLevelFilter,
+          pinnedUrls: pinnedFeedUrls,
+        });
+        const topicCounts = TOPIC_LIST.reduce<Record<TopicCategory, number>>((acc, tp) => {
+          acc[tp] = RSS_FEEDS.filter((f) => f.topic === tp).length;
+          return acc;
+        }, {} as Record<TopicCategory, number>);
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {TOPIC_LIST.map((topicName) => {
-                const feedsInTopic = RSS_FEEDS.filter((f) => f.topic === topicName);
-                return (
-                  <div key={topicName} className="space-y-2">
-                    <div className="text-sm font-semibold text-amber-300/95 px-1">{topicName}</div>
-                    <div className="space-y-2">
-                      {feedsInTopic.map((feed) => {
-                        const isLoading = fetchingFeedUrl === feed.url;
-                        return (
-                          <button
-                            key={feed.url}
-                            disabled={fetchingFeedUrl !== null}
-                            onClick={() => handleFetchFromWeb(feed)}
-                            className="w-full flex items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-800 text-left transition disabled:opacity-50 cursor-pointer"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-white md:leading-snug">{feed.name}</p>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className={`text-xs px-2.5 py-0.5 rounded-full border font-semibold ${difficultyBadgeClass(feed.hintLevel)}`}>
-                                {feed.hintLevel}
-                              </span>
-                              <span className="text-[13px] px-3 py-1.5 rounded-full bg-amber-400/15 text-amber-300 font-medium flex items-center gap-1.5">
-                                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                                {isLoading ? '抓取中...' : '抓一篇'}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+        return (
+          <div
+            onClick={() => setShowFeedModal(false)}
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="feed-modal-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl h-[86dvh] md:h-[78dvh] bg-zinc-900 border border-zinc-800 rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+            >
+              {/* 頂部標題列 */}
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-5 h-5 text-amber-300 shrink-0" />
+                  <h3 id="feed-modal-title" className="text-lg sm:text-xl font-bold text-white truncate">
+                    抓外媒文章
+                  </h3>
+                  <span className="hidden sm:inline text-xs text-zinc-500 shrink-0">
+                    共 {RSS_FEEDS.length} 個來源
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowFeedModal(false)}
+                  aria-label="關閉抓外媒彈窗"
+                  className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* 手機版單排橫向主題列 */}
+              <div
+                aria-label="外媒主題分類"
+                className="md:hidden border-b border-zinc-800/80 px-4 py-2.5 flex items-center gap-1.5 overflow-x-auto shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setFeedTopicTab('favorites')}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                    feedTopicTab === 'favorites'
+                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  ★ 常用{pinnedFeedUrls.length > 0 ? ` (${pinnedFeedUrls.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedTopicTab('all')}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                    feedTopicTab === 'all'
+                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  全部
+                </button>
+                {TOPIC_LIST.map((topicName) => (
+                  <button
+                    key={topicName}
+                    type="button"
+                    onClick={() => setFeedTopicTab(topicName)}
+                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                      feedTopicTab === topicName
+                        ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                        : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    {topicName}
+                  </button>
+                ))}
+              </div>
+
+              {/* 彈窗主體：桌面左側欄 + 右側清單 */}
+              <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+                {/* 桌面版左側主題欄 */}
+                <aside
+                  aria-label="外媒主題側邊欄"
+                  className="hidden md:flex md:flex-col w-44 shrink-0 border-r border-zinc-800/80 bg-zinc-950/50 p-3 space-y-1 overflow-y-auto"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setFeedTopicTab('favorites')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                      feedTopicTab === 'favorites'
+                        ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <span>★ 常用</span>
+                    <span className="text-xs text-zinc-500 tabular-nums">{pinnedFeedUrls.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFeedTopicTab('all')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                      feedTopicTab === 'all'
+                        ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <span>全部</span>
+                    <span className="text-xs text-zinc-500 tabular-nums">{RSS_FEEDS.length}</span>
+                  </button>
+                  <div className="my-1.5 border-t border-zinc-800/80" />
+                  {TOPIC_LIST.map((topicName) => (
+                    <button
+                      key={topicName}
+                      type="button"
+                      onClick={() => setFeedTopicTab(topicName)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                        feedTopicTab === topicName
+                          ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                      }`}
+                    >
+                      <span>{topicName}</span>
+                      <span className="text-xs text-zinc-500 tabular-nums">{topicCounts[topicName]}</span>
+                    </button>
+                  ))}
+                </aside>
+
+                {/* 右側難度篩選 + 頻道卡片區 */}
+                <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+                  <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-800/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                      {(['all', 'Easy', 'Med', 'Hard'] as const).map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setFeedLevelFilter(lvl)}
+                          className={`px-2.5 py-1 rounded-full text-xs border transition cursor-pointer ${
+                            feedLevelFilter === lvl
+                              ? 'bg-zinc-100 text-zinc-950 border-zinc-100 font-semibold'
+                              : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                          }`}
+                        >
+                          {lvl === 'all' ? '全部' : lvl}
+                        </button>
+                      ))}
                     </div>
+                    <button
+                      type="button"
+                      disabled={fetchingFeedUrl !== null || visibleFeeds.length === 0}
+                      onClick={() => handleFetchRandomFeed(visibleFeeds)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/30 transition disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      <Dices className={`w-3.5 h-3.5 ${isRandomFetching ? 'animate-spin' : ''}`} />
+                      {isRandomFetching ? '挑選中...' : '隨機抓一篇'}
+                    </button>
                   </div>
-                );
-              })}
+
+                  <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+                    {visibleFeeds.length === 0 ? (
+                      <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center px-4 space-y-3">
+                        <p className="text-sm text-zinc-300">
+                          {feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0
+                            ? '還沒有釘選常用來源 — 點擊任一頻道卡片右側的 ☆ 即可加入常用'
+                            : '目前篩選條件下沒有符合的來源'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0) {
+                              setFeedTopicTab('all');
+                            } else {
+                              setFeedLevelFilter('all');
+                            }
+                          }}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
+                        >
+                          {feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0 ? '瀏覽全部來源' : '顯示全部難度'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 content-start">
+                        {visibleFeeds.map((feed) => {
+                          const isLoading = fetchingFeedUrl === feed.url;
+                          const isPinned = pinnedSet.has(feed.url);
+                          return (
+                            <div
+                              key={feed.url}
+                              className={`flex items-center gap-2 rounded-2xl border transition ${
+                                isLoading
+                                  ? 'bg-amber-400/10 border-amber-400/40'
+                                  : 'bg-zinc-950/90 hover:bg-zinc-800/75 border-zinc-800 hover:border-zinc-700'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                disabled={fetchingFeedUrl !== null}
+                                onClick={() => handleFetchFromWeb(feed)}
+                                className="flex-1 min-w-0 py-3 pl-3.5 pr-1 text-left transition disabled:opacity-50 cursor-pointer rounded-l-2xl"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[15px] font-semibold text-white truncate">
+                                    {feed.name}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                                  {isLoading ? (
+                                    <span className="inline-flex items-center gap-1.5 text-xs text-amber-300 font-medium">
+                                      <RefreshCw className="w-3 h-3 animate-spin" />
+                                      抓取中...
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-zinc-400 truncate">
+                                      {(feedTopicTab === 'all' || feedTopicTab === 'favorites')
+                                        ? `${feed.topic} · `
+                                        : ''}
+                                      {feed.subtitle}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-1.5 pr-2 shrink-0">
+                                <span
+                                  className={`text-[11px] px-2 py-0.5 rounded-full border font-semibold ${difficultyBadgeClass(
+                                    feed.hintLevel
+                                  )}`}
+                                >
+                                  {feed.hintLevel}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinnedFeed(feed.url)}
+                                  aria-label={isPinned ? `取消釘選 ${feed.name}` : `釘選 ${feed.name} 到常用`}
+                                  title={isPinned ? '從常用移除' : '釘選到常用'}
+                                  className={`w-9 h-9 rounded-xl inline-flex items-center justify-center transition cursor-pointer ${
+                                    isPinned
+                                      ? 'text-amber-300 bg-amber-400/15 hover:bg-amber-400/25'
+                                      : 'text-zinc-500 hover:text-amber-200 hover:bg-zinc-800'
+                                  }`}
+                                >
+                                  <Star className={`w-4 h-4 ${isPinned ? 'fill-current' : ''}`} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 匯入文章彈窗 */}
       {showImportModal && (
@@ -5122,21 +5303,21 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <h2 className="text-xl font-bold text-white">文章書庫</h2>
                 <p className="text-sm text-zinc-400 mt-0.5">點擊卡片立即開始精讀與雙語跟聽</p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="w-full sm:w-auto flex items-center gap-2 sm:shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowFeedModal(true)}
-                  className="px-4 py-2.5 min-h-[42px] rounded-full text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  onClick={openFeedModal}
+                  className="flex-1 sm:flex-initial justify-center px-5 py-3 min-h-[48px] rounded-full text-[15px] font-bold bg-amber-300 hover:bg-amber-200 text-zinc-950 shadow-[0_0_24px_rgba(252,211,77,0.22)] inline-flex items-center gap-2 transition cursor-pointer"
                 >
-                  <Globe className="w-4 h-4" />
+                  <Globe className="w-[18px] h-[18px] shrink-0" />
                   抓外媒文章
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowImportModal(true)}
-                  className="px-4 py-2.5 min-h-[42px] rounded-full text-sm bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="shrink-0 px-3.5 py-2.5 min-h-[42px] rounded-full text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" />
                   貼上文章
                 </button>
               </div>
@@ -5318,7 +5499,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   >
                     全部主題
                   </button>
-                  {TOPIC_LIST.map((tp) => (
+                  {displayedLibraryTopics.map((tp) => (
                     <button
                       key={tp}
                       onClick={() => setTopicFilter(tp)}

@@ -24,6 +24,7 @@ export interface SyncedPreferences {
   preferredZhVoice: string;
   pauseGap: number;
   autoResumeAfterLookup: boolean;
+  pinnedFeedUrls?: string[];
   preferencesUpdatedAt: number;
 }
 

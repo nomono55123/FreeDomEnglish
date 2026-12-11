@@ -207,6 +207,7 @@ test('preferences: newer preferencesUpdatedAt wins across devices cleanly', () =
     ...older,
     speechRateEn: 1.15,
     readingFontScale: 'xlarge',
+    pinnedFeedUrls: ['https://techcrunch.com/feed/'],
     preferencesUpdatedAt: 200,
   };
   assert.deepEqual(
