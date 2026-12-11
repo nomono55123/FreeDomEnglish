@@ -5303,21 +5303,21 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <h2 className="text-xl font-bold text-white">文章書庫</h2>
                 <p className="text-sm text-zinc-400 mt-0.5">點擊卡片立即開始精讀與雙語跟聽</p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="w-full sm:w-auto flex items-center gap-2 sm:shrink-0">
                 <button
                   type="button"
                   onClick={openFeedModal}
-                  className="px-4 py-2.5 min-h-[42px] rounded-full text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="flex-1 sm:flex-initial justify-center px-5 py-3 min-h-[48px] rounded-full text-[15px] font-bold bg-amber-300 hover:bg-amber-200 text-zinc-950 shadow-[0_0_24px_rgba(252,211,77,0.22)] inline-flex items-center gap-2 transition cursor-pointer"
                 >
-                  <Globe className="w-4 h-4" />
+                  <Globe className="w-[18px] h-[18px] shrink-0" />
                   抓外媒文章
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowImportModal(true)}
-                  className="px-4 py-2.5 min-h-[42px] rounded-full text-sm bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  className="shrink-0 px-3.5 py-2.5 min-h-[42px] rounded-full text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" />
                   貼上文章
                 </button>
               </div>
