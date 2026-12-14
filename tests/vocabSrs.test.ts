@@ -11,6 +11,7 @@ import {
   mergeVocabCandidates,
   getQuizPoolStats,
   mergeBuiltinSrsMaps,
+  countDailyDueReviews,
   type QuizCandidate,
   type BuiltinVocabEntry,
 } from '../src/lib/vocabSrs.ts';
@@ -618,5 +619,64 @@ test('resolveZhMeaningMask masks matching meaning keywords and reports unmatched
   assert.equal(empty.matched, false);
   assert.deepEqual(empty.segments, []);
 });
+
+test('countDailyDueReviews aggregates due and fresh spelling/listening items cleanly without duplicates', () => {
+  const now = 2_000_000_000_000;
+  const vocabList = [
+    // due spelling, due listening
+    {
+      id: '1',
+      word: 'authorize',
+      meaning: '授權',
+      sentenceEn: 'Please authorize it.',
+      sentenceZh: '請授權。',
+      isTested: true,
+      nextReviewAt: now - 1000,
+      listening_stage: 1,
+      listening_next_review_at: now - 500,
+      seenCount: 1,
+    },
+    // fresh spelling, future listening
+    {
+      id: '2',
+      word: 'absorb',
+      meaning: '吸收',
+      sentenceEn: 'Absorb new ideas.',
+      sentenceZh: '吸收新知。',
+      isTested: false,
+      listening_stage: 2,
+      listening_next_review_at: now + DAY_MS,
+      seenCount: 1,
+    },
+    // no sentence (listening eligible only, fresh listening)
+    {
+      id: '3',
+      word: 'in spite of',
+      meaning: '儘管',
+      sentenceEn: '',
+      sentenceZh: '',
+      seenCount: 1,
+    },
+  ];
+  const builtinSrs = {
+    authorize: { isTested: true, intervalDays: 1, nextReviewAt: now - 1000 }, // deduped with user vocab
+    resilience: { isTested: true, intervalDays: 1, nextReviewAt: now - 100 }, // due builtin spelling
+    futureword: { isTested: true, intervalDays: 7, nextReviewAt: now + DAY_MS },
+  };
+  const builtinListeningSrs = {
+    resilience: { listening_stage: 1, listening_next_review_at: now - 100 }, // due builtin listening
+    laterword: { listening_stage: 2, listening_next_review_at: now + DAY_MS },
+  };
+
+  const summary = countDailyDueReviews(vocabList as any, builtinSrs, builtinListeningSrs, now);
+  assert.deepEqual(summary, {
+    spellingDue: 2,
+    spellingFresh: 1,
+    listeningDue: 2,
+    listeningFresh: 1,
+    totalDue: 4,
+  });
+});
+
 
 

@@ -14,7 +14,21 @@ import {
   parseTranslationBatchResponse,
 } from './lib/articleTranslate';
 import { nextArticleAnnouncement, shouldAnnounceTitle } from './lib/announce';
-import { isEasyEnglishSource, filterFeedItems } from './lib/easyEnglish';
+import { filterFeedItems } from './lib/easyEnglish';
+import {
+  type DifficultyLevel,
+  type FeedSource,
+  type FeedTopicTab,
+  type TopicCategory,
+  PINNED_FEEDS_STORAGE_KEY,
+  RSS_FEEDS,
+  TOPIC_LIST,
+  filterFeedCatalog,
+  getAvailableLibraryTopics,
+  inferTopicFromArticle,
+  normalizePinnedFeedUrls,
+  pickShuffledFeeds,
+} from './lib/feedCatalog';
 import { tokenizeSentence, cleanToken, buildPhrase, extendPhraseRange, normalizeVocabWord } from './lib/phrase';
 import { validateArticleQuality } from './lib/articleQuality';
 import {
@@ -41,6 +55,7 @@ import {
 } from './lib/accountStorage';
 import { resolveResumePosition } from './lib/resumePosition';
 import {
+  countDailyDueReviews,
   formatRelativeReviewTime,
   normalizeVocabTermKey,
   type ListeningSrsRecord,
@@ -49,22 +64,56 @@ import {
   type VocabPracticeMode,
 } from './lib/vocabSrs';
 import {
+  computeArticleProgressPercent,
+  formatCountdownSeconds,
+  matchesArticleSearch,
+  matchesVocabSearch,
+} from './lib/searchFilter';
+import {
   DEFAULT_EN_VOICE_ROLE,
+  DEFAULT_VOICE_ENGINE,
   DEFAULT_ZH_VOICE_ROLE,
+  VOICE_ENGINE_STORAGE_KEY,
   VOICE_PREF_SYSTEM,
   VOICE_STORAGE_KEY_EN,
   VOICE_STORAGE_KEY_ZH,
+  getAiVoiceOptions,
   getCuratedVoiceOptions,
+  inspectDeviceVoices,
+  normalizeVoiceEngineMode,
   normalizeVoicePreference,
+  resolveAiVoiceForRole,
   resolveVoicePreference,
+  type VoiceEngineMode,
 } from './lib/speechVoice';
 import {
   SPEECH_WARMUP_DELAY_MS,
+  SPEECH_WARMUP_IDLE_MS,
   cancelSpeechIfBusy,
   computePreSpeakDelayMs,
   ensureAudioChannelWarm,
-  primeAudioContextSync,
+  markRealSpeechStarted,
+  primeSpeechChannelsSync,
 } from './lib/speechWarmup';
+import {
+  AI_COLD_START_PREROLL_MS,
+  AI_MID_STREAM_JUMP_PREROLL_MS,
+  BILINGUAL_INTRA_GAP_MS,
+} from './lib/mp3PreRoll';
+import { clearMediaSession, syncMediaSession } from './lib/mediaSession';
+import {
+  canAttemptAiTts,
+  clearActiveFetchAbort,
+  createActiveFetchAbort,
+  fetchMultiEdgeTtsBlob,
+  isKeepAliveWarm,
+  playTtsBlobOnSharedAudio,
+  prefetchEdgeTtsAudio,
+  prefetchMultiEdgeTtsAudio,
+  resetAiTtsCircuitBreaker,
+  setBackgroundAudioKeepAlive,
+  stopSharedTtsAudio,
+} from './lib/ttsPlayer';
 import {
   mergeArticles,
   mergeBuiltinListeningSrs,
@@ -73,8 +122,10 @@ import {
   mergeFetchedHistory,
   mergeGeminiKey,
   mergeLocalFirst,
+  mergePreferences,
   mergeSyncState,
   mergeVocabList,
+  type SyncedPreferences,
 } from './lib/syncMerge';
 import { VocabClozeQuiz } from './components/VocabClozeQuiz';
 import { AudioQuiz } from './components/AudioQuiz';
@@ -85,10 +136,32 @@ import {
   escapeHtml,
 } from './lib/pdfExport';
 import {
+  DEFAULT_EN_SPEECH_RATE,
+  DEFAULT_PAUSE_GAP,
+  DEFAULT_READING_FONT_SCALE,
+  DEFAULT_ZH_SPEECH_RATE,
+  EN_SPEECH_RATE_PRESETS,
+  EN_SPEECH_RATE_STORAGE_KEY,
+  PAUSE_GAP_STORAGE_KEY,
+  READING_FONT_SCALE_STORAGE_KEY,
+  ZH_SPEECH_RATE_PRESETS,
+  ZH_SPEECH_RATE_STORAGE_KEY,
+  cycleLoopMode,
+  formatRateCompact,
+  getEffectiveSpeechRate,
+  getLoopModeInfo,
+  getLyricsTypographyClasses,
+  normalizePauseGap,
+  normalizeReadingFontScale,
+  normalizeSpeechRate,
+  type LoopMode,
+  type ReadingFontScale,
+} from './lib/speechRate';
+import {
   Play,
   Pause,
   SkipBack,
-  Lightbulb,
+  SkipForward,
   Star,
   Home,
   BookOpen,
@@ -102,6 +175,7 @@ import {
   Sparkles,
   X,
   Repeat,
+  Repeat1,
   Settings,
   Award,
   Keyboard,
@@ -114,6 +188,13 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  MoreHorizontal,
+  SlidersHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
+  Search,
+  Timer,
+  Dices,
 } from 'lucide-react';
 import { normalizeSourceUrlInput } from './lib/pdfExport';
 import {
@@ -127,103 +208,9 @@ import {
 type SubtitleMode = 'bilingual' | 'en' | 'blind';
 type AudioMode = 'en_only' | 'en_zh' | 'zh_en';
 type TabType = 'player' | 'library' | 'vocab' | 'practice' | 'notes';
-type DifficultyLevel = 'Easy' | 'Med' | 'Hard';
-type TopicCategory = '心理人性' | '科學大腦' | '金融經濟' | '國際物語' | '國際時事' | '簡易英文';
+type SleepTimerMode = 'off' | '15m' | '30m' | 'end_of_article';
 
-interface FeedSource {
-  name: string;
-  url: string;
-  topic: TopicCategory;
-  hintLevel: DifficultyLevel;
-}
-
-const RSS_FEEDS: FeedSource[] = [
-  // 🧠 心理與人性思辨
-  {
-    name: 'NPR Health & Life（身心健康、習慣與生活心理）',
-    url: 'https://feeds.npr.org/1128/rss.xml',
-    topic: '心理人性',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'Aeon Essays（深度哲學、心理學與人性長文）',
-    url: 'https://aeon.co/feed.rss',
-    topic: '心理人性',
-    hintLevel: 'Hard',
-  },
-  // 🔬 科學與大腦奧秘
-  {
-    name: 'ScienceDaily — Mind & Brain（大腦與行為科學）',
-    url: 'https://www.sciencedaily.com/rss/mind_brain.xml',
-    topic: '科學大腦',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'ScienceDaily — Strange & Offbeat（新奇科學發現）',
-    url: 'https://www.sciencedaily.com/rss/strange_offbeat.xml',
-    topic: '科學大腦',
-    hintLevel: 'Med',
-  },
-  // 📈 金融、經濟與市場心理
-  {
-    name: 'NPR Business（商業趨勢、職場與經濟故事）',
-    url: 'https://feeds.npr.org/1006/rss.xml',
-    topic: '金融經濟',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'The Conversation（學者剖析經濟、金融與社會趨勢）',
-    url: 'https://theconversation.com/us/articles.atom',
-    topic: '金融經濟',
-    hintLevel: 'Hard',
-  },
-  // 🌍 國際視野與文化物語
-  {
-    name: 'NPR Stories（深度人物與文化故事）',
-    url: 'https://feeds.npr.org/1001/rss.xml',
-    topic: '國際物語',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'BBC News（全球深度文字報導）',
-    url: 'https://feeds.bbci.co.uk/news/world/rss.xml',
-    topic: '國際物語',
-    hintLevel: 'Med',
-  },
-  // 🌐 國際時事（全球地緣政治、能源石油、世界股市）
-  {
-    name: 'Al Jazeera World（全球地緣政治、俄烏與能源局勢）',
-    url: 'https://www.aljazeera.com/xml/rss/all.xml',
-    topic: '國際時事',
-    hintLevel: 'Med',
-  },
-  {
-    name: 'CNBC World Markets（世界股市、原油與全球總經）',
-    url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362',
-    topic: '國際時事',
-    hintLevel: 'Med',
-  },
-  // 🌱 簡易英文
-  {
-    name: 'VOA Learning English - All About America（美國之音慢速簡易英文）',
-    url: 'https://learningenglish.voanews.com/api/zbmroml-vomx-tpeqboo_',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'Breaking News English（分級時事英文）',
-    url: 'https://breakingnewsenglish.com/rss.xml',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-  {
-    name: 'News in Levels（分級新聞，僅 Level 1）',
-    url: 'https://www.newsinlevels.com/feed/',
-    topic: '簡易英文',
-    hintLevel: 'Easy',
-  },
-];
-const TOPIC_LIST: TopicCategory[] = ['心理人性', '科學大腦', '金融經濟', '國際物語', '國際時事', '簡易英文'];
+const PREFS_UPDATED_AT_STORAGE_KEY = 'hydrogen_prefs_updated_at_v1';
 
 // 自動依句子平均長度與長單字比例計算 Easy / Med / Hard
 const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = false): DifficultyLevel => {
@@ -247,30 +234,6 @@ const calcDifficultyFromSentences = (sentences: { en: string }[], forceEasy = fa
   if (avgWordsPerSentence > 20 || longWordRatio >= 0.20) return 'Hard';
   if (avgWordsPerSentence < 14 && longWordRatio < 0.15) return 'Easy';
   return 'Med';
-};
-
-// 依文章內容與來源推斷四大興趣主題標籤
-const inferTopicFromArticle = (art: Article, fallbackTopic?: TopicCategory): TopicCategory => {
-  if (fallbackTopic) return fallbackTopic;
-  if (isEasyEnglishSource(art.sourceUrl)) return '簡易英文';
-  const rawText = `${art.title || ''} ${art.sourceUrl || ''}`.toLowerCase();
-  if (/aljazeera|ukraine|russia|oil|crude|opec|global market|geopolitic|nato|tariff|gaza|israel|iran|world economy/.test(rawText)) {
-    return '國際時事';
-  }
-  const existing = (art as any).topic as TopicCategory | undefined;
-  if (existing && TOPIC_LIST.includes(existing)) return existing;
-
-  const text = `${art.title} ${art.titleEn || ''} ${art.summary} ${art.sourceUrl || ''}`.toLowerCase();
-  if (/brain|sleep|memory|neuro|science|quantum|climate|oscillation|el nino|cell|基因|大腦|睡眠|科學|氣候/.test(text)) {
-    return '科學大腦';
-  }
-  if (/market|economy|economic|bank|stock|trade|finance|inflation|投資|經濟|金融|市場/.test(text)) {
-    return '金融經濟';
-  }
-  if (/mind|psych|habit|meaning|human|emotion|behavior|哲學|心理|人性|習慣|意義/.test(text)) {
-    return '心理人性';
-  }
-  return '國際物語';
 };
 
 const normalizeDifficultyBadge = (rawLevel: string | undefined, sentences: { en: string }[]): DifficultyLevel => {
@@ -445,16 +408,28 @@ export default function App() {
     initialData.builtinListeningSrs
   );
   const [geminiKey, setGeminiKey] = useState<string>(() => localStorage.getItem('hydrogen_gemini_key') || '');
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngineMode>(() => {
+    try {
+      return normalizeVoiceEngineMode(localStorage.getItem(VOICE_ENGINE_STORAGE_KEY));
+    } catch {
+      return DEFAULT_VOICE_ENGINE;
+    }
+  });
+  const [aiTtsStatus, setAiTtsStatus] = useState<'ready' | 'fallback'>('ready');
   const [preferredEnVoice, setPreferredEnVoice] = useState<string>(() =>
     normalizeVoicePreference(
       'en-US',
-      localStorage.getItem(VOICE_STORAGE_KEY_EN) || DEFAULT_EN_VOICE_ROLE
+      localStorage.getItem(VOICE_STORAGE_KEY_EN) || DEFAULT_EN_VOICE_ROLE,
+      undefined,
+      normalizeVoiceEngineMode(localStorage.getItem(VOICE_ENGINE_STORAGE_KEY))
     )
   );
   const [preferredZhVoice, setPreferredZhVoice] = useState<string>(() =>
     normalizeVoicePreference(
       'zh-TW',
-      localStorage.getItem(VOICE_STORAGE_KEY_ZH) || DEFAULT_ZH_VOICE_ROLE
+      localStorage.getItem(VOICE_STORAGE_KEY_ZH) || DEFAULT_ZH_VOICE_ROLE,
+      undefined,
+      normalizeVoiceEngineMode(localStorage.getItem(VOICE_ENGINE_STORAGE_KEY))
     )
   );
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() => {
@@ -478,23 +453,69 @@ export default function App() {
   );
   const [currentIndex, setCurrentIndex] = useState<number>(bootstrap.resume?.index ?? 0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isLooping, setIsLooping] = useState<boolean>(false);
+  const [loopMode, setLoopMode] = useState<LoopMode>('off');
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('bilingual');
   const [audioMode, setAudioMode] = useState<AudioMode>('en_only');
-  const [speechRate, setSpeechRate] = useState<number>(0.8);
-  const [pauseGap, setPauseGap] = useState<number>(1.2);
+  const [speechRateEn, setSpeechRateEn] = useState<number>(() => {
+    try {
+      return normalizeSpeechRate('en-US', localStorage.getItem(EN_SPEECH_RATE_STORAGE_KEY));
+    } catch {
+      return DEFAULT_EN_SPEECH_RATE;
+    }
+  });
+  const [speechRateZh, setSpeechRateZh] = useState<number>(() => {
+    try {
+      return normalizeSpeechRate('zh-TW', localStorage.getItem(ZH_SPEECH_RATE_STORAGE_KEY));
+    } catch {
+      return DEFAULT_ZH_SPEECH_RATE;
+    }
+  });
+  const [readingFontScale, setReadingFontScale] = useState<ReadingFontScale>(() => {
+    try {
+      return normalizeReadingFontScale(localStorage.getItem(READING_FONT_SCALE_STORAGE_KEY));
+    } catch {
+      return DEFAULT_READING_FONT_SCALE;
+    }
+  });
+  const [pauseGap, setPauseGap] = useState<number>(() => {
+    try {
+      return normalizePauseGap(localStorage.getItem(PAUSE_GAP_STORAGE_KEY) ?? DEFAULT_PAUSE_GAP);
+    } catch {
+      return DEFAULT_PAUSE_GAP;
+    }
+  });
   const [autoResumeAfterLookup, setAutoResumeAfterLookup] = useState<boolean>(
     () => localStorage.getItem('hydrogen_auto_resume_lookup') !== '0'
   );
+  const [preferencesUpdatedAt, setPreferencesUpdatedAt] = useState<number>(() => {
+    try {
+      const parsed = Number(localStorage.getItem(PREFS_UPDATED_AT_STORAGE_KEY) || '0');
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  });
 
-  // 書庫雙軸篩選與排序
+  // 書庫與生字本搜尋、雙軸篩選與睡眠定時
+  const [librarySearch, setLibrarySearch] = useState<string>('');
+  const [vocabSearch, setVocabSearch] = useState<string>('');
+  const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(null);
+  const sleepEndAtRef = useRef<number | null>(null);
+  const sleepTimerModeRef = useRef<SleepTimerMode>('off');
+  sleepTimerModeRef.current = sleepTimerMode;
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'starred' | 'queue'>('all');
   const [levelFilter, setLevelFilter] = useState<'all' | DifficultyLevel>('all');
   const [topicFilter, setTopicFilter] = useState<'all' | TopicCategory>('all');
   const [librarySortOrder, setLibrarySortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [showLibraryFilters, setShowLibraryFilters] = useState<boolean>(false);
 
   const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
   const [editingTitleValue, setEditingTitleValue] = useState<string>('');
+  const [openArticleMenuId, setOpenArticleMenuId] = useState<string | null>(null);
+  const [showRatePopover, setShowRatePopover] = useState<boolean>(false);
+  const [showPlayerMoreMenu, setShowPlayerMoreMenu] = useState<boolean>(false);
+  const [desktopNotesOpen, setDesktopNotesOpen] = useState<boolean>(true);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectedWord, setSelectedWord] = useState<{
@@ -511,10 +532,21 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [importTitle, setImportTitle] = useState('');
   const [importText, setImportText] = useState('');
-  const [importTopic, setImportTopic] = useState<TopicCategory>('心理人性');
+  const [importTopic, setImportTopic] = useState<TopicCategory>('健康');
   const [simplifyLevel, setSimplifyLevel] = useState(false);
   const [isImportingAI, setIsImportingAI] = useState(false);
   const [fetchingFeedUrl, setFetchingFeedUrl] = useState<string | null>(null);
+  const [isRandomFetching, setIsRandomFetching] = useState(false);
+  const [pinnedFeedUrls, setPinnedFeedUrls] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_FEEDS_STORAGE_KEY);
+      return raw ? normalizePinnedFeedUrls(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [feedTopicTab, setFeedTopicTab] = useState<FeedTopicTab>('all');
+  const [feedLevelFilter, setFeedLevelFilter] = useState<'all' | DifficultyLevel>('all');
 
   const [isRecordingNote, setIsRecordingNote] = useState(false);
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
@@ -536,24 +568,194 @@ export default function App() {
   const [practiceType, setPracticeType] = useState<'spelling' | 'listening'>('spelling');
   const [isAudioQuizActive, setIsAudioQuizActive] = useState<boolean>(false);
   const [isListeningFlashcardActive, setIsListeningFlashcardActive] = useState<boolean>(false);
+  const [isHandsFreeQuizPlaying, setIsHandsFreeQuizPlaying] = useState<boolean>(false);
+  const [replayTick, setReplayTick] = useState<number>(0);
 
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
+  const speechRateEnRef = useRef<number>(speechRateEn);
+  speechRateEnRef.current = speechRateEn;
+  const speechRateZhRef = useRef<number>(speechRateZh);
+  speechRateZhRef.current = speechRateZh;
+  const voiceEngineRef = useRef<VoiceEngineMode>(voiceEngine);
+  voiceEngineRef.current = voiceEngine;
   const preferredEnVoiceRef = useRef<string>(preferredEnVoice);
   preferredEnVoiceRef.current = preferredEnVoice;
   const preferredZhVoiceRef = useRef<string>(preferredZhVoice);
   preferredZhVoiceRef.current = preferredZhVoice;
+  const triggerSmartPrevRef = useRef<() => void>(() => {});
+  const primeActiveAudioChannelsRef = useRef<(startKeepAlive?: boolean) => void>(() => {});
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
   const speechAttemptRef = useRef<number>(0);
   const lastAudioActiveAtRef = useRef<number>(0);
+  const lastAiFallbackToastAtRef = useRef<number>(0);
   const articleSequenceRef = useRef<boolean>(false);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const isLookupOpenRef = useRef<boolean>(false);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
-  const prevBtnTimerRef = useRef<number | null>(null);
-  const longPressTriggeredRef = useRef<boolean>(false);
   const activeSentenceRef = useRef<HTMLDivElement | null>(null);
+
+  const readingFontScaleRef = useRef<ReadingFontScale>(readingFontScale);
+  readingFontScaleRef.current = readingFontScale;
+  const pauseGapRef = useRef<number>(pauseGap);
+  pauseGapRef.current = pauseGap;
+  const autoResumeAfterLookupRef = useRef<boolean>(autoResumeAfterLookup);
+  autoResumeAfterLookupRef.current = autoResumeAfterLookup;
+  const pinnedFeedUrlsRef = useRef<string[]>(pinnedFeedUrls);
+  pinnedFeedUrlsRef.current = pinnedFeedUrls;
+  const preferencesUpdatedAtRef = useRef<number>(preferencesUpdatedAt);
+
+  useEffect(() => {
+    try { localStorage.setItem(EN_SPEECH_RATE_STORAGE_KEY, String(speechRateEn)); } catch {}
+  }, [speechRateEn]);
+  useEffect(() => {
+    try { localStorage.setItem(ZH_SPEECH_RATE_STORAGE_KEY, String(speechRateZh)); } catch {}
+  }, [speechRateZh]);
+  useEffect(() => {
+    try { localStorage.setItem(READING_FONT_SCALE_STORAGE_KEY, readingFontScale); } catch {}
+  }, [readingFontScale]);
+  useEffect(() => {
+    try { localStorage.setItem(PAUSE_GAP_STORAGE_KEY, String(pauseGap)); } catch {}
+  }, [pauseGap]);
+  useEffect(() => {
+    try { localStorage.setItem(PINNED_FEEDS_STORAGE_KEY, JSON.stringify(pinnedFeedUrls)); } catch {}
+  }, [pinnedFeedUrls]);
+  useEffect(() => {
+    try { localStorage.setItem(PREFS_UPDATED_AT_STORAGE_KEY, String(preferencesUpdatedAt)); } catch {}
+  }, [preferencesUpdatedAt]);
+
+  const touchPrefsUpdatedAt = (): number => {
+    const ts = Math.max(Date.now(), preferencesUpdatedAtRef.current + 1);
+    preferencesUpdatedAtRef.current = ts;
+    setPreferencesUpdatedAt(ts);
+    return ts;
+  };
+
+  const buildSyncedPreferences = (): SyncedPreferences => ({
+    speechRateEn: speechRateEnRef.current,
+    speechRateZh: speechRateZhRef.current,
+    readingFontScale: readingFontScaleRef.current,
+    voiceEngine: voiceEngineRef.current,
+    preferredEnVoice: preferredEnVoiceRef.current,
+    preferredZhVoice: preferredZhVoiceRef.current,
+    pauseGap: pauseGapRef.current,
+    autoResumeAfterLookup: autoResumeAfterLookupRef.current,
+    pinnedFeedUrls: pinnedFeedUrlsRef.current,
+    preferencesUpdatedAt: preferencesUpdatedAtRef.current,
+  });
+
+  const applyMergedPreferencesIfNewer = (serverPrefs: SyncedPreferences | undefined) => {
+    const mergedPrefs = mergePreferences(serverPrefs, buildSyncedPreferences());
+    const nextTs = Number(mergedPrefs?.preferencesUpdatedAt || 0);
+    if (!mergedPrefs || nextTs <= preferencesUpdatedAtRef.current) return;
+    const nextEnRate = normalizeSpeechRate('en-US', mergedPrefs.speechRateEn);
+    const nextZhRate = normalizeSpeechRate('zh-TW', mergedPrefs.speechRateZh);
+    const nextScale = normalizeReadingFontScale(mergedPrefs.readingFontScale);
+    const nextEngine = normalizeVoiceEngineMode(mergedPrefs.voiceEngine);
+    const nextEnVoice = normalizeVoicePreference('en-US', mergedPrefs.preferredEnVoice, availableVoices, nextEngine);
+    const nextZhVoice = normalizeVoicePreference('zh-TW', mergedPrefs.preferredZhVoice, availableVoices, nextEngine);
+    const nextPauseGap = normalizePauseGap(mergedPrefs.pauseGap);
+    const nextAutoResume = Boolean(mergedPrefs.autoResumeAfterLookup);
+    const nextPinnedFeeds = Array.isArray(mergedPrefs.pinnedFeedUrls)
+      ? normalizePinnedFeedUrls(mergedPrefs.pinnedFeedUrls)
+      : null;
+    speechRateEnRef.current = nextEnRate;
+    speechRateZhRef.current = nextZhRate;
+    readingFontScaleRef.current = nextScale;
+    voiceEngineRef.current = nextEngine;
+    preferredEnVoiceRef.current = nextEnVoice;
+    preferredZhVoiceRef.current = nextZhVoice;
+    pauseGapRef.current = nextPauseGap;
+    autoResumeAfterLookupRef.current = nextAutoResume;
+    if (nextPinnedFeeds !== null) {
+      pinnedFeedUrlsRef.current = nextPinnedFeeds;
+    }
+    preferencesUpdatedAtRef.current = nextTs;
+    setSpeechRateEn(nextEnRate);
+    setSpeechRateZh(nextZhRate);
+    setReadingFontScale(nextScale);
+    setVoiceEngine(nextEngine);
+    setPreferredEnVoice(nextEnVoice);
+    setPreferredZhVoice(nextZhVoice);
+    setPauseGap(nextPauseGap);
+    setAutoResumeAfterLookup(nextAutoResume);
+    if (nextPinnedFeeds !== null) {
+      setPinnedFeedUrls(nextPinnedFeeds);
+    }
+    setPreferencesUpdatedAt(nextTs);
+  };
+
+  const togglePinnedFeed = (feedUrl: string) => {
+    const next = pinnedFeedUrlsRef.current.includes(feedUrl)
+      ? pinnedFeedUrlsRef.current.filter((u) => u !== feedUrl)
+      : normalizePinnedFeedUrls([...pinnedFeedUrlsRef.current, feedUrl]);
+    pinnedFeedUrlsRef.current = next;
+    setPinnedFeedUrls(next);
+    touchPrefsUpdatedAt();
+  };
+
+  const openFeedModal = () => {
+    setFeedTopicTab(pinnedFeedUrlsRef.current.length > 0 ? 'favorites' : 'all');
+    setFeedLevelFilter('all');
+    setShowFeedModal(true);
+  };
+
+  const updateSpeechRateEn = (rate: number) => {
+    const normalized = normalizeSpeechRate('en-US', rate);
+    speechRateEnRef.current = normalized;
+    setSpeechRateEn(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updateSpeechRateZh = (rate: number) => {
+    const normalized = normalizeSpeechRate('zh-TW', rate);
+    speechRateZhRef.current = normalized;
+    setSpeechRateZh(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updateReadingFontScale = (scale: ReadingFontScale) => {
+    const normalized = normalizeReadingFontScale(scale);
+    readingFontScaleRef.current = normalized;
+    setReadingFontScale(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updateVoiceEngine = (engine: VoiceEngineMode) => {
+    const normalizedEngine = normalizeVoiceEngineMode(engine);
+    const nextEn = normalizeVoicePreference('en-US', preferredEnVoiceRef.current, availableVoices, normalizedEngine);
+    const nextZh = normalizeVoicePreference('zh-TW', preferredZhVoiceRef.current, availableVoices, normalizedEngine);
+    voiceEngineRef.current = normalizedEngine;
+    preferredEnVoiceRef.current = nextEn;
+    preferredZhVoiceRef.current = nextZh;
+    setVoiceEngine(normalizedEngine);
+    setPreferredEnVoice(nextEn);
+    setPreferredZhVoice(nextZh);
+    touchPrefsUpdatedAt();
+  };
+  const updatePreferredEnVoice = (pref: string) => {
+    const normalized = normalizeVoicePreference('en-US', pref, availableVoices, voiceEngineRef.current);
+    preferredEnVoiceRef.current = normalized;
+    setPreferredEnVoice(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updatePreferredZhVoice = (pref: string) => {
+    const normalized = normalizeVoicePreference('zh-TW', pref, availableVoices, voiceEngineRef.current);
+    preferredZhVoiceRef.current = normalized;
+    setPreferredZhVoice(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updatePauseGap = (gap: number) => {
+    const normalized = normalizePauseGap(gap);
+    pauseGapRef.current = normalized;
+    setPauseGap(normalized);
+    touchPrefsUpdatedAt();
+  };
+  const updateAutoResumeAfterLookup = (val: boolean) => {
+    const next = Boolean(val);
+    autoResumeAfterLookupRef.current = next;
+    setAutoResumeAfterLookup(next);
+    touchPrefsUpdatedAt();
+  };
+
   const isHydratedRef = useRef(false);
   const lastPushedKeyRef = useRef<string | null>(null);
   const lastPullAtRef = useRef(0);
@@ -575,6 +777,48 @@ export default function App() {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 2600);
   };
+
+  const configureSleepTimer = (mode: SleepTimerMode) => {
+    if (mode === 'off') {
+      sleepEndAtRef.current = null;
+      setSleepTimerMode('off');
+      setSleepTimerRemainingSec(null);
+      showToast('⏱️ 已關閉定時暫停');
+      return;
+    }
+    if (mode === 'end_of_article') {
+      sleepEndAtRef.current = null;
+      setSleepTimerMode('end_of_article');
+      setSleepTimerRemainingSec(null);
+      showToast('🌙 將在本篇播完後自動暫停');
+      return;
+    }
+    const durationMs = mode === '15m' ? 15 * 60 * 1000 : 30 * 60 * 1000;
+    sleepEndAtRef.current = Date.now() + durationMs;
+    setSleepTimerMode(mode);
+    setSleepTimerRemainingSec(Math.round(durationMs / 1000));
+    showToast(mode === '15m' ? '⏱️ 已設定 15 分鐘後自動暫停' : '⏱️ 已設定 30 分鐘後自動暫停');
+  };
+
+  useEffect(() => {
+    if (sleepTimerMode !== '15m' && sleepTimerMode !== '30m') return;
+    const tick = () => {
+      const endAt = sleepEndAtRef.current;
+      if (!endAt) return;
+      const remainSec = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      setSleepTimerRemainingSec(remainSec);
+      if (remainSec <= 0) {
+        sleepEndAtRef.current = null;
+        setSleepTimerMode('off');
+        setSleepTimerRemainingSec(null);
+        setIsPlaying(false);
+        showToast('🌙 睡眠定時結束，已自動暫停播放');
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [sleepTimerMode]);
 
   const applyAccountDataToState = (
     scope: string,
@@ -636,6 +880,7 @@ export default function App() {
         quizAnswers: {},
         builtinSrs: {},
         builtinListeningSrs: {},
+        preferences: buildSyncedPreferences(),
         geminiKey: '',
         lastDeletedAt: 0,
       };
@@ -713,6 +958,7 @@ export default function App() {
         },
         true
       );
+      applyMergedPreferencesIfNewer(result.data?.preferences);
       if (result.data?.geminiKey) {
         setGeminiKey(result.data.geminiKey);
       }
@@ -743,6 +989,9 @@ export default function App() {
 
   const handleLogout = () => {
     ++playSessionRef.current;
+    stopSharedTtsAudio();
+    setBackgroundAudioKeepAlive(false);
+    clearMediaSession();
     try { window.speechSynthesis.cancel(); } catch {}
     setIsPlaying(false);
 
@@ -798,6 +1047,9 @@ export default function App() {
   }, [builtinListeningSrs, authSession, currentScope]);
   useEffect(() => localStorage.setItem('hydrogen_gemini_key', geminiKey), [geminiKey]);
   useEffect(() => {
+    try { localStorage.setItem(VOICE_ENGINE_STORAGE_KEY, voiceEngine); } catch {}
+  }, [voiceEngine]);
+  useEffect(() => {
     try { localStorage.setItem(VOICE_STORAGE_KEY_EN, preferredEnVoice); } catch {}
   }, [preferredEnVoice]);
   useEffect(() => {
@@ -830,6 +1082,7 @@ export default function App() {
     quizAnswers?: Record<string, Record<number, number>>;
     builtinSrs?: Record<string, SrsRecord>;
     builtinListeningSrs?: Record<string, ListeningSrsRecord>;
+    preferences?: SyncedPreferences;
     geminiKey: string;
   }) => {
     if (!authSession || authSession.isGuest) return;
@@ -841,6 +1094,7 @@ export default function App() {
       quizAnswers: payload.quizAnswers ?? quizAnswers,
       builtinSrs: payload.builtinSrs ?? builtinSrs,
       builtinListeningSrs: payload.builtinListeningSrs ?? builtinListeningSrs,
+      preferences: payload.preferences ?? buildSyncedPreferences(),
       lastDeletedAt: savedDeleteTs,
     };
     const key = pushedKeyFor(authSession.username, syncPayloadKey(body));
@@ -871,6 +1125,7 @@ export default function App() {
     quizAnswers,
     builtinSrs,
     builtinListeningSrs,
+    preferences: buildSyncedPreferences(),
     geminiKey,
   };
   const latestSyncStateRef = useRef(syncSnapshot);
@@ -946,6 +1201,7 @@ export default function App() {
         setQuizAnswers((prev) => mergeLocalFirst(server.quizAnswers, prev));
         setBuiltinSrs((prev) => mergeBuiltinSrs(server.builtinSrs, prev));
         setBuiltinListeningSrs((prev) => mergeBuiltinListeningSrs(server.builtinListeningSrs, prev) || prev);
+        applyMergedPreferencesIfNewer(server.preferences);
         setGeminiKey((prev) => mergeGeminiKey(server.geminiKey, prev));
       } else if (pushBackIfNeeded) {
         pushStateToServer({
@@ -957,6 +1213,7 @@ export default function App() {
           quizAnswers,
           builtinSrs,
           builtinListeningSrs,
+          preferences: buildSyncedPreferences(),
           geminiKey,
         });
       }
@@ -1018,11 +1275,34 @@ export default function App() {
         quizAnswers,
         builtinSrs,
         builtinListeningSrs,
+        preferences: buildSyncedPreferences(),
         geminiKey,
       });
     }, 5000);
     return () => clearTimeout(timer);
-  }, [articles, vocabList, capturedIds, userNotes, fetchedHistory, quizAnswers, builtinSrs, builtinListeningSrs, geminiKey, authSession?.username, currentScope]);
+  }, [
+    articles,
+    vocabList,
+    capturedIds,
+    userNotes,
+    fetchedHistory,
+    quizAnswers,
+    builtinSrs,
+    builtinListeningSrs,
+    speechRateEn,
+    speechRateZh,
+    readingFontScale,
+    voiceEngine,
+    preferredEnVoice,
+    preferredZhVoice,
+    pauseGap,
+    autoResumeAfterLookup,
+    pinnedFeedUrls,
+    preferencesUpdatedAt,
+    geminiKey,
+    authSession?.username,
+    currentScope,
+  ]);
 
   useEffect(() => {
     if (!authSession || loadedScopeRef.current !== currentScope) return;
@@ -1089,95 +1369,309 @@ export default function App() {
     });
   };
 
+  const prefetchBilingualSpeech = (
+    segments: ReadonlyArray<{
+      text: string;
+      lang: 'en-US' | 'zh-TW';
+      rateOverride?: number;
+    }>,
+    gapMs = BILINGUAL_INTRA_GAP_MS
+  ) => {
+    if (voiceEngineRef.current !== 'ai' || !canAttemptAiTts()) return;
+    const mapped: Array<{ text: string; voice: string; rate: number }> = [];
+    for (const seg of segments) {
+      const cleanText = seg.text.trim();
+      if (!cleanText) continue;
+      const voicePref =
+        seg.lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
+      const aiVoice = resolveAiVoiceForRole(seg.lang, voicePref);
+      if (!aiVoice) return;
+      mapped.push({
+        text: cleanText,
+        voice: aiVoice.shortName,
+        rate: getEffectiveSpeechRate(
+          seg.lang,
+          speechRateEnRef.current,
+          speechRateZhRef.current,
+          seg.rateOverride
+        ),
+      });
+    }
+    if (mapped.length === 0) return;
+    if (mapped.length === 1) {
+      prefetchEdgeTtsAudio(mapped[0]);
+    } else {
+      prefetchMultiEdgeTtsAudio({ segments: mapped, gapMs });
+    }
+  };
+
+  const prefetchSpeech = (
+    text: string,
+    lang: 'en-US' | 'zh-TW',
+    rateOverride?: number
+  ) => {
+    prefetchBilingualSpeech([{ text, lang, rateOverride }]);
+  };
+
+  const primeActiveAudioChannels = (startKeepAlive = false) => {
+    const useAi = voiceEngineRef.current === 'ai' && canAttemptAiTts();
+    primeSpeechChannelsSync({ includeLocalSpeech: !useAi });
+    if (useAi && startKeepAlive) {
+      setBackgroundAudioKeepAlive(true);
+    }
+  };
+  primeActiveAudioChannelsRef.current = primeActiveAudioChannels;
+
+  const speakSegments = (
+    segments: ReadonlyArray<{
+      text: string;
+      lang: 'en-US' | 'zh-TW';
+      rateOverride?: number;
+    }>,
+    sessionId: number,
+    options?: {
+      gapMs?: number;
+      onPlaybackStarted?: () => void;
+    }
+  ): Promise<void> => {
+    const cleanSegments = segments
+      .map((seg) => ({
+        cleanText: seg.text.trim(),
+        lang: seg.lang,
+        rateOverride: seg.rateOverride,
+      }))
+      .filter((seg) => seg.cleanText.length > 0);
+
+    if (
+      cleanSegments.length === 0 ||
+      playSessionRef.current !== sessionId ||
+      typeof window === 'undefined'
+    ) {
+      return Promise.resolve();
+    }
+
+    const attemptId = ++speechAttemptRef.current;
+    const gapMs = options?.gapMs ?? BILINGUAL_INTRA_GAP_MS;
+    const resolvedSegments = cleanSegments.map((seg) => {
+      const rate = getEffectiveSpeechRate(
+        seg.lang,
+        speechRateEnRef.current,
+        speechRateZhRef.current,
+        seg.rateOverride
+      );
+      const voicePref =
+        seg.lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
+      const aiVoice =
+        voiceEngineRef.current === 'ai' ? resolveAiVoiceForRole(seg.lang, voicePref) : null;
+      return {
+        cleanText: seg.cleanText,
+        lang: seg.lang,
+        rate,
+        voicePref,
+        aiVoice,
+      };
+    });
+
+    const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+    const keepAliveWarm = isKeepAliveWarm();
+    const didInterruptAi = stopSharedTtsAudio();
+    const didCancelLocal = cancelSpeechIfBusy(synth);
+    const delayMs = computePreSpeakDelayMs({
+      lastActiveAt: lastAudioActiveAtRef.current,
+      nowMs: Date.now(),
+      didCancelBusySpeech: didInterruptAi || didCancelLocal,
+    });
+
+    const speakLocalSequence = async (): Promise<void> => {
+      let startedNotified = false;
+      for (let i = 0; i < resolvedSegments.length; i += 1) {
+        if (
+          !synth ||
+          playSessionRef.current !== sessionId ||
+          speechAttemptRef.current !== attemptId
+        ) {
+          return;
+        }
+        if (i > 0 && gapMs > 0) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, gapMs));
+          if (playSessionRef.current !== sessionId || speechAttemptRef.current !== attemptId) {
+            return;
+          }
+        }
+        const seg = resolvedSegments[i];
+        await new Promise<void>((resolve) => {
+          if (
+            !synth ||
+            playSessionRef.current !== sessionId ||
+            speechAttemptRef.current !== attemptId
+          ) {
+            resolve();
+            return;
+          }
+
+          const utterance = new SpeechSynthesisUtterance(seg.cleanText);
+          utterance.lang = seg.lang;
+          utterance.rate = seg.rate;
+
+          const voices = synth.getVoices();
+          const preferred = resolveVoicePreference(voices, seg.lang, seg.voicePref);
+          if (preferred) {
+            utterance.voice = preferred;
+            if (preferred.lang) utterance.lang = preferred.lang;
+          }
+
+          let settled = false;
+          let watchdogId: number | null = null;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (watchdogId !== null) window.clearTimeout(watchdogId);
+            lastAudioActiveAtRef.current = Date.now();
+            resolve();
+          };
+          const maxWaitMs = Math.max(
+            8_000,
+            Math.min(45_000, Math.ceil((seg.cleanText.length / Math.max(0.5, seg.rate)) * 450))
+          );
+          watchdogId = window.setTimeout(() => {
+            cancelSpeechIfBusy(synth);
+            finish();
+          }, maxWaitMs);
+
+          utterance.onend = finish;
+          utterance.onerror = finish;
+          lastAudioActiveAtRef.current = Date.now();
+          markRealSpeechStarted();
+          if (!startedNotified) {
+            startedNotified = true;
+            options?.onPlaybackStarted?.();
+          }
+          synth.speak(utterance);
+        });
+      }
+    };
+
+    const canUseAiForAll =
+      voiceEngineRef.current === 'ai' &&
+      canAttemptAiTts() &&
+      resolvedSegments.every((seg) => seg.aiVoice !== null);
+
+    if (canUseAiForAll) {
+      const fetchCtrl = createActiveFetchAbort();
+      primeSpeechChannelsSync({ includeLocalSpeech: false });
+
+      const isColdStart =
+        !keepAliveWarm &&
+        (lastAudioActiveAtRef.current <= 0 ||
+          Date.now() - lastAudioActiveAtRef.current >= SPEECH_WARMUP_IDLE_MS);
+      const aiPreRollMs = isColdStart
+        ? AI_COLD_START_PREROLL_MS
+        : didInterruptAi
+        ? AI_MID_STREAM_JUMP_PREROLL_MS
+        : 0;
+
+      return (async () => {
+        try {
+          const { blob } = await fetchMultiEdgeTtsBlob({
+            segments: resolvedSegments.map((seg) => ({
+              text: seg.cleanText,
+              voice: seg.aiVoice!.shortName,
+              rate: seg.rate,
+            })),
+            gapMs,
+            signal: fetchCtrl.signal,
+          });
+          clearActiveFetchAbort(fetchCtrl);
+
+          if (
+            playSessionRef.current !== sessionId ||
+            speechAttemptRef.current !== attemptId
+          ) {
+            return;
+          }
+
+          setAiTtsStatus('ready');
+          options?.onPlaybackStarted?.();
+          const outcome = await playTtsBlobOnSharedAudio(blob, {
+            signal: fetchCtrl.signal,
+            preRollMs: aiPreRollMs,
+          });
+          if (outcome === 'ended') {
+            lastAudioActiveAtRef.current = Date.now();
+          }
+        } catch (err) {
+          clearActiveFetchAbort(fetchCtrl);
+          const isAborted =
+            fetchCtrl.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError');
+          if (
+            isAborted ||
+            playSessionRef.current !== sessionId ||
+            speechAttemptRef.current !== attemptId
+          ) {
+            return;
+          }
+          if (!canAttemptAiTts()) {
+            setAiTtsStatus('fallback');
+            setBackgroundAudioKeepAlive(false);
+            if (Date.now() - lastAiFallbackToastAtRef.current > 30_000) {
+              lastAiFallbackToastAtRef.current = Date.now();
+              showToast('📶 語音服務暫時忙碌／離線，已自動切換本機語音保底');
+            }
+          }
+          primeSpeechChannelsSync({ includeLocalSpeech: true });
+          if (isColdStart) {
+            await ensureAudioChannelWarm(SPEECH_WARMUP_DELAY_MS).catch(() => {});
+          }
+          await speakLocalSequence();
+        }
+      })();
+    }
+
+    if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
+      primeSpeechChannelsSync({ includeLocalSpeech: true });
+      return ensureAudioChannelWarm(delayMs).then(speakLocalSequence, speakLocalSequence);
+    }
+    if (delayMs > 0) {
+      return new Promise<void>((resolve) => {
+        window.setTimeout(() => {
+          void speakLocalSequence().then(resolve);
+        }, delayMs);
+      });
+    }
+    return speakLocalSequence();
+  };
+
   const speakText = (
     text: string,
     lang: 'en-US' | 'zh-TW',
     sessionId: number,
     rateOverride?: number
-  ): Promise<void> => {
-    return new Promise((resolve) => {
-      if (
-        !text.trim() ||
-        playSessionRef.current !== sessionId ||
-        typeof window === 'undefined' ||
-        !('speechSynthesis' in window)
-      ) {
-        resolve();
-        return;
-      }
-
-      const attemptId = ++speechAttemptRef.current;
-      const synth = window.speechSynthesis;
-      const didCancel = cancelSpeechIfBusy(synth);
-      const delayMs = computePreSpeakDelayMs({
-        lastActiveAt: lastAudioActiveAtRef.current,
-        nowMs: Date.now(),
-        didCancelBusySpeech: didCancel,
-      });
-
-      const speakNow = () => {
-        if (
-          playSessionRef.current !== sessionId ||
-          speechAttemptRef.current !== attemptId
-        ) {
-          resolve();
-          return;
-        }
-
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = lang;
-        utterance.rate = rateOverride ?? speechRate;
-
-        const voices = synth.getVoices();
-        const voicePref =
-          lang === 'en-US' ? preferredEnVoiceRef.current : preferredZhVoiceRef.current;
-        const preferred = resolveVoicePreference(voices, lang, voicePref);
-        if (preferred) {
-          utterance.voice = preferred;
-          if (preferred.lang) utterance.lang = preferred.lang;
-        }
-
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          lastAudioActiveAtRef.current = Date.now();
-          resolve();
-        };
-        utterance.onend = finish;
-        utterance.onerror = finish;
-        lastAudioActiveAtRef.current = Date.now();
-        synth.speak(utterance);
-      };
-
-      if (delayMs >= SPEECH_WARMUP_DELAY_MS) {
-        primeAudioContextSync();
-        void ensureAudioChannelWarm(delayMs).then(speakNow, speakNow);
-      } else if (delayMs > 0) {
-        window.setTimeout(speakNow, delayMs);
-      } else {
-        speakNow();
-      }
-    });
-  };
+  ): Promise<void> => speakSegments([{ text, lang, rateOverride }], sessionId);
 
   const previewVoice = (lang: 'en-US' | 'zh-TW') => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (typeof window === 'undefined') return;
+    const voicePref = lang === 'en-US' ? preferredEnVoice : preferredZhVoice;
+    const usesAi =
+      voiceEngine === 'ai' && resolveAiVoiceForRole(lang, voicePref) !== null;
+    if (!usesAi && !('speechSynthesis' in window)) {
       showToast('此瀏覽器不支援語音朗讀');
       return;
     }
-    primeAudioContextSync();
-    const freshVoices = window.speechSynthesis.getVoices();
-    if (freshVoices.length > 0) {
-      setAvailableVoices(freshVoices);
+    primeSpeechChannelsSync({ includeLocalSpeech: !usesAi });
+    if ('speechSynthesis' in window) {
+      const freshVoices = window.speechSynthesis.getVoices();
+      if (freshVoices.length > 0) {
+        setAvailableVoices(freshVoices);
+      }
     }
     stopArticleForQuiz();
     playSessionRef.current += 1;
     const sessionId = playSessionRef.current;
     const sampleText =
       lang === 'en-US'
-        ? 'Hello, this is a voice preview for Hydrogen.'
-        : '你好，這是 Hydrogen 的中文語音試聽。';
+        ? 'Hello, this is a voice preview for Freedom English.'
+        : '你好，這是 Freedom English 的中文語音試聽。';
     void speakText(sampleText, lang, sessionId);
   };
 
@@ -1188,6 +1682,62 @@ export default function App() {
       }, ms);
     });
 
+  const isAiAudioHealthy = voiceEngine === 'ai' && aiTtsStatus !== 'fallback';
+
+  useEffect(() => {
+    setBackgroundAudioKeepAlive(isAiAudioHealthy && (isPlaying || isHandsFreeQuizPlaying));
+  }, [isAiAudioHealthy, isPlaying, isHandsFreeQuizPlaying]);
+
+  useEffect(() => {
+    return () => {
+      setBackgroundAudioKeepAlive(false);
+      clearMediaSession();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isHandsFreeQuizPlaying) return;
+    const active = Boolean(authSession) && (activeTab === 'player' || isPlaying);
+    syncMediaSession({
+      isActive: active,
+      isPlaying,
+      title: currentArticle.title,
+      artist: `第 ${currentIndex + 1} / ${currentArticle.sentences.length} 句`,
+      album: 'Freedom English 雙語有聲書',
+      handlers: {
+        onPlay: () => {
+          primeActiveAudioChannelsRef.current(true);
+          setIsPlaying(true);
+        },
+        onPause: () => {
+          setIsPlaying(false);
+        },
+        onPrev: () => {
+          triggerSmartPrevRef.current();
+        },
+        onNext: () => {
+          primeActiveAudioChannelsRef.current(true);
+          setLoopMode((m) => (m === 'single' ? 'off' : m));
+          setCurrentIndex((prev) => {
+            const artLen =
+              articlesRef.current.find((a) => a.id === currentArticle.id)?.sentences.length ??
+              currentArticle.sentences.length;
+            return Math.min(Math.max(0, artLen - 1), prev + 1);
+          });
+        },
+      },
+    });
+  }, [
+    authSession,
+    activeTab,
+    isPlaying,
+    isHandsFreeQuizPlaying,
+    currentArticle.id,
+    currentArticle.title,
+    currentIndex,
+    currentArticle.sentences.length,
+  ]);
+
   useEffect(() => {
     const wasArticlePlaying = articleSequenceRef.current;
     articleSequenceRef.current = isPlaying;
@@ -1197,6 +1747,7 @@ export default function App() {
       if (!wasArticlePlaying) return;
     }
 
+    stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     const sessionId = ++playSessionRef.current;
     if (!isPlaying) return;
@@ -1209,42 +1760,71 @@ export default function App() {
       return;
     }
 
+    const upcomingSentence = currentArticle.sentences[currentIndex + 1];
+
+    const buildSegmentsForSentence = (item: { en: string; zh: string }) =>
+      audioMode === 'en_only'
+        ? [{ text: item.en, lang: 'en-US' as const }]
+        : audioMode === 'en_zh'
+        ? [
+            { text: item.en, lang: 'en-US' as const },
+            { text: item.zh, lang: 'zh-TW' as const },
+          ]
+        : [
+            { text: item.zh, lang: 'zh-TW' as const },
+            { text: item.en, lang: 'en-US' as const },
+          ];
+
+    const enqueueNextSentencePrefetch = () => {
+      if (!upcomingSentence) return;
+      prefetchBilingualSpeech(buildSegmentsForSentence(upcomingSentence), BILINGUAL_INTRA_GAP_MS);
+    };
+
     const runSequence = async () => {
+      const currentSegments = buildSegmentsForSentence(sentence);
       const announceTitle = shouldAnnounceTitle(pendingTitleAnnounceRef.current, currentArticle.id, currentIndex);
       pendingTitleAnnounceRef.current = null;
       if (announceTitle) {
-        await speakText(nextArticleAnnouncement(currentArticle.titleEn, currentArticle.title), 'en-US', sessionId);
+        await speakSegments(
+          [{ text: nextArticleAnnouncement(currentArticle.titleEn, currentArticle.title), lang: 'en-US' }],
+          sessionId,
+          {
+            onPlaybackStarted: () => prefetchBilingualSpeech(currentSegments, BILINGUAL_INTRA_GAP_MS),
+          }
+        );
         await waitMs(1000, sessionId);
         if (playSessionRef.current !== sessionId) return;
       }
 
-      if (audioMode === 'en_only') {
-        await speakText(sentence.en, 'en-US', sessionId);
-      } else if (audioMode === 'en_zh') {
-        await speakText(sentence.en, 'en-US', sessionId);
-        await waitMs(450, sessionId);
-        await speakText(sentence.zh, 'zh-TW', sessionId);
-      } else {
-        await speakText(sentence.zh, 'zh-TW', sessionId);
-        await waitMs(450, sessionId);
-        await speakText(sentence.en, 'en-US', sessionId);
-      }
+      await speakSegments(currentSegments, sessionId, {
+        gapMs: BILINGUAL_INTRA_GAP_MS,
+        onPlaybackStarted: enqueueNextSentencePrefetch,
+      });
 
       if (playSessionRef.current !== sessionId) return;
       await waitMs(pauseGap * 1000, sessionId);
 
       if (playSessionRef.current !== sessionId) return;
-      if (isLooping) {
-        setIsPlaying(false);
-        setTimeout(() => setIsPlaying(true), 40);
+      if (loopMode === 'single') {
+        setReplayTick((t) => t + 1);
       } else if (currentIndex < currentArticle.sentences.length - 1) {
         setCurrentIndex((prev) => prev + 1);
+      } else if (sleepTimerModeRef.current === 'end_of_article') {
+        sleepEndAtRef.current = null;
+        setSleepTimerMode('off');
+        setSleepTimerRemainingSec(null);
+        setIsPlaying(false);
+        showToast('🌙 本篇已播完，定時暫停完成');
+      } else if (loopMode === 'article') {
+        setCurrentIndex(0);
+        setReplayTick((t) => t + 1);
       } else if (autoNextRef.current && articlesRef.current.length > 1) {
         const validQueue = queueIdsRef.current.filter((qid) => articlesRef.current.some((a) => a.id === qid));
         const playlist = validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
         const curPos = playlist.indexOf(currentArticle.id);
         const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
         if (nextId && nextId !== currentArticle.id) {
+          stopSharedTtsAudio();
           cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
           setCurrentIndex(0);
           pendingTitleAnnounceRef.current = nextId;
@@ -1263,9 +1843,10 @@ export default function App() {
     runSequence();
 
     return () => {
+      stopSharedTtsAudio();
       cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
-  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, speechRate, isLooping, autoNextArticle, queueIds]);
+  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, loopMode, autoNextArticle, queueIds, replayTick]);
 
   // 隨堂考開始前同步停文章：flushSync 讓播放 effect 的 cleanup 在返回前跑完，不會切掉隨堂考的第一句
   const stopArticleForQuiz = () => {
@@ -1276,122 +1857,153 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (activeTabRef.current === 'practice') return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') {
+        if (selectedWord) {
+          e.preventDefault();
+          closeWordLookup();
+          return;
+        }
+        if (showRatePopover) {
+          e.preventDefault();
+          setShowRatePopover(false);
+          return;
+        }
+        if (showPlayerMoreMenu) {
+          e.preventDefault();
+          setShowPlayerMoreMenu(false);
+          return;
+        }
+        if (openArticleMenuId) {
+          e.preventDefault();
+          setOpenArticleMenuId(null);
+          return;
+        }
+        if (showSettingsModal) {
+          e.preventDefault();
+          setShowSettingsModal(false);
+          return;
+        }
+        if (showFeedModal) {
+          e.preventDefault();
+          setShowFeedModal(false);
+          return;
+        }
+        if (showImportModal) {
+          e.preventDefault();
+          setShowImportModal(false);
+          return;
+        }
+        return;
+      }
+
+      if (!authSession || activeTabRef.current === 'practice') return;
+      if (selectedWord || showSettingsModal || showFeedModal || showImportModal) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+
+      const lowerKey = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
-        primeAudioContextSync();
+        if (!isPlaying) primeActiveAudioChannelsRef.current(true);
         setIsPlaying((p) => !p);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        triggerSmartPrev();
+        triggerSmartPrevRef.current();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        setIsLooping(false);
+        primeActiveAudioChannelsRef.current(isPlaying);
+        setLoopMode((m) => (m === 'single' ? 'off' : m));
         setCurrentIndex((prev) => Math.min(currentArticle.sentences.length - 1, prev + 1));
-      } else if (e.key.toLowerCase() === 'b') {
-        toggleCapture(currentSentence.id);
-      } else if (e.key.toLowerCase() === 'm') {
+      } else if (lowerKey === 'm') {
+        e.preventDefault();
         cycleSubtitleMode();
+      } else if (lowerKey === 'r') {
+        e.preventDefault();
+        restartArticlePlayback();
+      } else if (lowerKey === 'l') {
+        e.preventDefault();
+        handleCycleLoopMode();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentIndex, currentArticle, subtitleMode]);
+  }, [
+    authSession,
+    currentIndex,
+    currentArticle,
+    subtitleMode,
+    isPlaying,
+    selectedWord,
+    showRatePopover,
+    showPlayerMoreMenu,
+    openArticleMenuId,
+    showSettingsModal,
+    showFeedModal,
+    showImportModal,
+  ]);
 
   const triggerSmartPrev = () => {
-    primeAudioContextSync();
+    primeActiveAudioChannels(true);
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
+    stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     if (elapsed > 1.5 || currentIndex === 0) {
       sentenceStartTimeRef.current = Date.now();
-      setIsPlaying(false);
-      setTimeout(() => setIsPlaying(true), 40);
+      setReplayTick((t) => t + 1);
+      setIsPlaying(true);
       showToast('↺ 重聽本句');
     } else {
-      setIsLooping(false);
+      setLoopMode((m) => (m === 'single' ? 'off' : m));
       setCurrentIndex((prev) => Math.max(0, prev - 1));
       setIsPlaying(true);
       showToast('⏮ 回到上一句');
     }
   };
+  triggerSmartPrevRef.current = triggerSmartPrev;
 
-  const handlePrevPointerDown = () => {
-    primeAudioContextSync();
-    longPressTriggeredRef.current = false;
-    prevBtnTimerRef.current = window.setTimeout(() => {
-      longPressTriggeredRef.current = true;
-      setIsLooping((prev) => {
-        const next = !prev;
-        showToast(next ? '🔒 已開啟單句無限循環' : '🔓 已解除單句循環');
-        return next;
-      });
+  const triggerNextSentence = () => {
+    primeActiveAudioChannels(true);
+    stopSharedTtsAudio();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
+    setLoopMode((m) => (m === 'single' ? 'off' : m));
+    if (currentIndex < currentArticle.sentences.length - 1) {
+      setCurrentIndex((prev) => prev + 1);
       setIsPlaying(true);
-    }, 550);
-  };
-
-  const handlePrevPointerUp = () => {
-    if (prevBtnTimerRef.current) {
-      clearTimeout(prevBtnTimerRef.current);
-      prevBtnTimerRef.current = null;
-    }
-    if (!longPressTriggeredRef.current) {
-      triggerSmartPrev();
+      showToast('⏭ 前往下一句');
+    } else if (loopMode === 'article') {
+      setCurrentIndex(0);
+      setReplayTick((t) => t + 1);
+      setIsPlaying(true);
+      showToast('↺ 循環回到第 1 句');
+    } else {
+      showToast('已是最後一句');
     }
   };
 
-  const toggleCapture = (sentenceId: string) => {
-    setCapturedIds((prev) => {
-      const exists = prev.includes(sentenceId);
-      if (exists) {
-        showToast('已取消靈感標記');
-        return prev.filter((id) => id !== sentenceId);
-      } else {
-        showToast('💡 已標記靈感上下文');
-        return [...prev, sentenceId];
-      }
+  const restartArticlePlayback = () => {
+    primeActiveAudioChannels(true);
+    stopSharedTtsAudio();
+    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
+    sentenceStartTimeRef.current = Date.now();
+    setLoopMode((m) => (m === 'single' ? 'off' : m));
+    setShadowingResult(null);
+    setCurrentIndex(0);
+    setReplayTick((t) => t + 1);
+    setIsPlaying(true);
+    showToast('↺ 從第 1 句從頭播放');
+  };
+
+  const handleCycleLoopMode = () => {
+    setLoopMode((prev) => {
+      const next = cycleLoopMode(prev);
+      showToast(getLoopModeInfo(next).toast);
+      return next;
     });
   };
 
   const [queuePanelOpen, setQueuePanelOpen] = useState(true);
-  const [pocketMode, setPocketMode] = useState(false);
-  const wakeLockRef = useRef<any>(null);
-
-  useEffect(() => {
-    let active = true;
-    const requestWakeLock = async () => {
-      if (!pocketMode) {
-        if (wakeLockRef.current) {
-          try { await wakeLockRef.current.release(); } catch {}
-          wakeLockRef.current = null;
-        }
-        return;
-      }
-      try {
-        if ('wakeLock' in navigator && active) {
-          wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
-        }
-      } catch {}
-    };
-
-    requestWakeLock();
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && pocketMode) {
-        requestWakeLock();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (wakeLockRef.current) {
-        try { wakeLockRef.current.release(); } catch {}
-        wakeLockRef.current = null;
-      }
-    };
-  }, [pocketMode]);
 
   const toggleStarArticle = (id: string) => {
     setArticles((prev) => prev.map((a) => (a.id === id ? { ...a, isStarred: !a.isStarred } : a)));
@@ -1470,6 +2082,7 @@ export default function App() {
     }
     if (isPlaying) {
       ++playSessionRef.current;
+      stopSharedTtsAudio();
       try { window.speechSynthesis.cancel(); } catch {}
       setIsPlaying(false);
     }
@@ -1624,10 +2237,11 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     wasPlayingBeforeLookupRef.current = false;
     isLookupOpenRef.current = false;
     ++playSessionRef.current;
+    stopSharedTtsAudio();
     cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     setSelectedWord(null);
     if (shouldResume) {
-      primeAudioContextSync();
+      primeActiveAudioChannels(true);
       setIsPlaying(true);
     }
   };
@@ -2148,7 +2762,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     rawEnglishContent: string,
     shouldSimplify = false,
     sourceUrl?: string,
-    topic: TopicCategory = '國際物語',
+    topic: TopicCategory = '國際',
     publishedAt?: number
   ) => {
     const cleanKey = geminiKey.trim();
@@ -2236,99 +2850,140 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     } as Article;
   };
 
+  const tryFetchSingleFeedArticle = async (
+    feed: FeedSource
+  ): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'no_new' | 'feed_error'; detail: string }
+  > => {
+    const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
+    const data = await res.json();
+
+    const feedItems: any[] =
+      data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
+    if (feedItems.length === 0) {
+      return { ok: false, reason: 'feed_error', detail: data.error || '請稍後再試' };
+    }
+
+    const textArticles = feedItems.filter(
+      (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
+    );
+    const candidates = textArticles.length > 0 ? textArticles : feedItems;
+
+    const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+    const recentTitles = [
+      ...articles.map((a) => a.titleEn || a.title),
+      ...fetchedHistory.filter((h) => h.fetchedAt >= sevenDaysAgo).map((h) => h.title),
+    ].filter(Boolean);
+
+    let chosenItem: any = null;
+    let fullEnglishText = '';
+    let skippedDup = 0;
+    let skippedTopic = 0;
+    let skippedQuality = 0;
+
+    for (const item of candidates) {
+      if (isAlreadySeenArticle(item, articles, fetchedHistory)) {
+        skippedDup++;
+        continue;
+      }
+      if (isSimilarTopicTitle(item.title || '', recentTitles)) {
+        skippedTopic++;
+        continue;
+      }
+      try {
+        const artRes = await fetchWithTimeout(
+          `/api/article?url=${encodeURIComponent(item.link)}`,
+          {},
+          10000
+        );
+        if (artRes.ok) {
+          const artData = await artRes.json();
+          if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
+            const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
+            const quality = validateArticleQuality(bodySentences);
+            if (quality.ok) {
+              chosenItem = item;
+              fullEnglishText = quality.wasClipped
+                ? `${item.title}.\n\n${quality.clippedSentences.join(' ')}`
+                : `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
+              break;
+            }
+          }
+        }
+      } catch {
+        // 換下一篇檢查
+      }
+      skippedQuality++;
+    }
+
+    if (!chosenItem) {
+      return {
+        ok: false,
+        reason: 'no_new',
+        detail: `略過 ${skippedDup} 篇已讀、${skippedTopic} 篇相似題材、${skippedQuality} 篇非完整正文`,
+      };
+    }
+
+    const articleSourceUrl: string = chosenItem.link || feed.url;
+    const newArt = await processAndAddArticle(
+      chosenItem.title,
+      fullEnglishText,
+      false,
+      articleSourceUrl,
+      feed.topic,
+      typeof chosenItem.publishedAt === 'number' ? chosenItem.publishedAt : undefined
+    );
+    setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
+    setFetchedHistory((prev) =>
+      recordFetchedHistory(prev, { url: articleSourceUrl, title: chosenItem.title })
+    );
+    setCurrentArticleId(newArt.id);
+    setCurrentIndex(0);
+    setShowFeedModal(false);
+    setActiveTab('player');
+    showToast(`🌐 已載入【${feed.topic} · ${newArt.level}】（共 ${newArt.sentences.length} 句）`);
+    return { ok: true };
+  };
+
   const handleFetchFromWeb = async (feed: FeedSource) => {
     setFetchingFeedUrl(feed.url);
     try {
-      showToast(`📡 正在抓取【${feed.topic}】最新完整報導...`);
-      const res = await fetchWithTimeout(`/api/news?url=${encodeURIComponent(feed.url)}`, {}, 10000);
-      const data = await res.json();
-
-      const feedItems: any[] = data.ok && Array.isArray(data.items) ? filterFeedItems(feed.url, data.items) : [];
-      if (feedItems.length > 0) {
-        const textArticles = feedItems.filter(
-          (it: any) => !/\/(videos?|av|live|sounds|podcasts?|gallery)\//i.test(it.link)
-        );
-        const candidates = textArticles.length > 0 ? textArticles : feedItems;
-
-        const sevenDaysAgo = Date.now() - 7 * 86_400_000;
-        const recentTitles = [
-          ...articles.map((a) => a.titleEn || a.title),
-          ...fetchedHistory.filter((h) => h.fetchedAt >= sevenDaysAgo).map((h) => h.title),
-        ].filter(Boolean);
-
-        let chosenItem: any = null;
-        let fullEnglishText = '';
-        let skippedDup = 0;
-        let skippedTopic = 0;
-        let skippedQuality = 0;
-
-        for (const item of candidates) {
-          if (isAlreadySeenArticle(item, articles, fetchedHistory)) {
-            skippedDup++;
-            continue;
-          }
-          if (isSimilarTopicTitle(item.title || '', recentTitles)) {
-            skippedTopic++;
-            continue;
-          }
-          try {
-            const artRes = await fetchWithTimeout(
-              `/api/article?url=${encodeURIComponent(item.link)}`,
-              {},
-              10000
-            );
-            if (artRes.ok) {
-              const artData = await artRes.json();
-              if (artData.ok && Array.isArray(artData.paragraphs) && artData.paragraphs.length > 0) {
-                const bodySentences = artData.paragraphs.flatMap((p: string) => splitEnglishSentences(p));
-                const quality = validateArticleQuality(bodySentences);
-                if (quality.ok) {
-                  chosenItem = item;
-                  fullEnglishText = quality.wasClipped
-                    ? `${item.title}.\n\n${quality.clippedSentences.join(' ')}`
-                    : `${item.title}.\n\n${artData.paragraphs.join('\n\n')}`;
-                  break;
-                }
-              }
-            }
-          } catch {
-            // 換下一篇檢查
-          }
-          skippedQuality++;
+      showToast(`📡 正在抓取【${feed.topic} · ${feed.name}】...`);
+      const result = await tryFetchSingleFeedArticle(feed);
+      if (!result.ok) {
+        if (result.reason === 'no_new') {
+          showToast(`⚠️ 此來源暫無可抓的新文章（${result.detail}）`);
+        } else {
+          showToast(`⚠️ 無法取得該頻道內容（${result.detail}）`);
         }
-
-        if (!chosenItem) {
-          showToast(
-            `⚠️ 此來源暫無可抓的新文章（略過 ${skippedDup} 篇已讀、${skippedTopic} 篇相似題材、${skippedQuality} 篇非完整正文）`
-          );
-          return;
-        }
-
-        const articleSourceUrl: string = chosenItem.link || feed.url;
-        const newArt = await processAndAddArticle(
-          chosenItem.title,
-          fullEnglishText,
-          false,
-          articleSourceUrl,
-          feed.topic,
-          typeof chosenItem.publishedAt === 'number' ? chosenItem.publishedAt : undefined
-        );
-        setArticles((prev) => sortArticles([newArt, ...prev], 'newest'));
-        setFetchedHistory((prev) =>
-          recordFetchedHistory(prev, { url: articleSourceUrl, title: chosenItem.title })
-        );
-        setCurrentArticleId(newArt.id);
-        setCurrentIndex(0);
-        setShowFeedModal(false);
-        setActiveTab('player');
-        showToast(`🌐 已載入【${feed.topic} · ${newArt.level}】（共 ${newArt.sentences.length} 句）`);
-      } else {
-        showToast(`⚠️ 無法取得該頻道內容（${data.error || '請稍後再試'}）`);
       }
     } catch {
       showToast('⚠️ 抓取發生異常，請確認伺服器是否正在運行');
     } finally {
       setFetchingFeedUrl(null);
+    }
+  };
+
+  const handleFetchRandomFeed = async (candidates: readonly FeedSource[]) => {
+    if (candidates.length === 0 || fetchingFeedUrl !== null) return;
+    const shuffled = pickShuffledFeeds(candidates).slice(0, 6);
+    setIsRandomFetching(true);
+    try {
+      for (const feed of shuffled) {
+        setFetchingFeedUrl(feed.url);
+        showToast(`🎲 隨機挑選中：【${feed.topic} · ${feed.name}】...`);
+        try {
+          const result = await tryFetchSingleFeedArticle(feed);
+          if (result.ok) return;
+        } catch {
+          // 嘗試下一個候選來源
+        }
+      }
+      showToast('⚠️ 目前篩選條件下的來源暫無可抓的新文章，可切換分類或難度再試');
+    } finally {
+      setFetchingFeedUrl(null);
+      setIsRandomFetching(false);
     }
   };
 
@@ -2457,7 +3112,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
   };
 
   const copyNotionMarkdown = () => {
-    const artTopic = (currentArticle as any).topic || '國際物語';
+    const artTopic = inferTopicFromArticle(currentArticle);
     const md = buildNotionMarkdown({
       article: currentArticle,
       noteText: userNotes[currentArticle.id] || '',
@@ -2494,7 +3149,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     setIsPlaying(false);
     try { window.speechSynthesis.cancel(); } catch {}
 
-    const artTopic = (currentArticle as any).topic || '國際物語';
+    const artTopic = inferTopicFromArticle(currentArticle);
     const safeFilename = buildPdfFilename(currentArticle.title, currentArticle.titleEn);
     const bodyHtml = buildPdfBodyHtml({
       article: currentArticle,
@@ -2611,7 +3266,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(currentArticle.title || 'Hydrogen 雙語精讀講義')}</title>
+  <title>${escapeHtml(currentArticle.title || 'Freedom English 雙語精讀講義')}</title>
   <style>
     @page { size: A4; margin: 16mm 15mm; }
     body { font-family: "Noto Sans TC", "Microsoft JhengHei", -apple-system, sans-serif; color: #18181b; margin: 0; padding: 0; background: #ffffff; }
@@ -2696,56 +3351,51 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     const order: AudioMode[] = ['en_only', 'en_zh', 'zh_en'];
     setAudioMode(order[(order.indexOf(audioMode) + 1) % order.length]);
   };
-  const cycleSpeechRate = () => {
-    const rates = [0.75, 0.85, 1.0, 1.15];
-    const next = rates[(rates.indexOf(speechRate) + 1) % rates.length];
-    setSpeechRate(next);
-    showToast(`語速切換為 ${next.toFixed(2)}x`);
-  };
 
   if (!authSession) {
     return (
       <div className="min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1.25rem+env(safe-area-inset-bottom))] selection:bg-amber-400/30">
         <div className="w-full max-w-md bg-zinc-900/90 border border-zinc-800/90 rounded-3xl p-7 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xl font-bold mb-1">
-              H₂
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 text-2xl font-black tracking-tight mb-1">
+              FE
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-zinc-50">
-              雙語深度有聲書庫
+              Freedom English
             </h1>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              設定一組專屬帳號與密碼，即可在手機與電腦之間即時同步外媒長文、語境生字庫與費曼筆記。
+            <p className="text-sm font-medium text-amber-300/90">雙語深度有聲書庫</p>
+            <p className="text-sm text-zinc-300 leading-relaxed pt-0.5">
+              設定一組專屬帳號與密碼，即可在手機與電腦之間即時同步外媒長文、語境生字庫、閱讀偏好與費曼筆記。
             </p>
           </div>
 
           <form onSubmit={handleAuthSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-400 block">自訂帳號 ID（英文或數字）</label>
+              <label className="text-sm font-medium text-zinc-300 block">自訂帳號 ID（英文或數字）</label>
               <input
                 type="text"
                 value={authUsernameInput}
                 onChange={(e) => setAuthUsernameInput(e.target.value)}
                 placeholder="例如：yuting"
                 autoComplete="username"
-                className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/70"
+                className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-base text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/70"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-zinc-400 block">通行密碼</label>
+              <label className="text-sm font-medium text-zinc-300 block">通行密碼</label>
               <input
                 type="password"
                 value={authPasswordInput}
                 onChange={(e) => setAuthPasswordInput(e.target.value)}
                 placeholder="輸入自訂密碼（首次輸入即自動建立帳號）"
                 autoComplete="current-password"
-                className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/70"
+                className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-base text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/70"
               />
             </div>
 
             {authErrorMsg && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+              <div className="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-300">
                 ⚠️ {authErrorMsg}
               </div>
             )}
@@ -2753,7 +3403,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <button
               type="submit"
               disabled={isAuthSubmitting}
-              className="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-zinc-950 font-bold text-sm transition shadow-lg shadow-amber-400/10 disabled:opacity-50 cursor-pointer"
+              className="w-full py-3.5 min-h-[48px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-zinc-950 font-bold text-base transition shadow-lg shadow-amber-400/10 disabled:opacity-50 cursor-pointer"
             >
               {isAuthSubmitting ? '正在開啟專屬書庫...' : '進入我的專屬書庫（自動記憶登入）'}
             </button>
@@ -2763,11 +3413,11 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <button
               type="button"
               onClick={handleGuestMode}
-              className="text-xs text-zinc-400 hover:text-amber-300 transition underline underline-offset-4 cursor-pointer"
+              className="text-sm text-zinc-300 hover:text-amber-300 transition underline underline-offset-4 cursor-pointer"
             >
               先以訪客模式體驗（免設密碼，僅存於此裝置）
             </button>
-            <span className="text-[11px] text-zinc-900">
+            <span className="text-xs text-zinc-400">
               登入一次後系統將自動記住此裝置，無需重複輸入密碼
             </span>
           </div>
@@ -2778,7 +3428,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
   const subtitleLabel = { bilingual: '中英對照', en: '純英字幕', blind: '盲聽模式' }[subtitleMode];
   const audioLabel = { en_zh: '先英後中', en_only: '純英文', zh_en: '先中後英' }[audioMode];
-  const capturedForCurrent = currentArticle.sentences.filter((s) => capturedIds.includes(s.id));
 
   const formatHostname = (url: string) => {
     try {
@@ -2788,92 +3437,97 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     }
   };
 
-  const renderLyricsArea = () => (
-    <div className="flex-1 overflow-y-auto px-6 py-24 space-y-6 scroll-smooth">
-      {subtitleMode === 'blind' ? (
-        <div className="flex flex-col items-center justify-center text-center py-12 space-y-4">
-          <div className="w-20 h-20 rounded-full bg-amber-500/10 border border-amber-400/30 flex items-center justify-center animate-pulse">
-            <Headphones className="w-9 h-9 text-amber-300" />
+  const renderLyricsArea = () => {
+    const lyricsClasses = getLyricsTypographyClasses(readingFontScale);
+    return (
+      <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-16 sm:py-24 space-y-6 scroll-smooth">
+        {subtitleMode === 'blind' ? (
+          <div className="flex flex-col items-center justify-center text-center py-12 space-y-4">
+            <div className="w-20 h-20 rounded-full bg-amber-500/10 border border-amber-400/30 flex items-center justify-center animate-pulse">
+              <Headphones className="w-9 h-9 text-amber-300" />
+            </div>
+            <p className="text-zinc-200 text-xl font-medium">盲聽專注模式</p>
+            <p className="text-zinc-400 text-base">
+              第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · 閉上眼睛用耳朵接收語感
+            </p>
           </div>
-          <p className="text-zinc-300 text-lg font-medium">盲聽專注模式</p>
-          <p className="text-zinc-500 text-sm">
-            第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · 閉上眼睛用耳朵接收語感
-          </p>
-        </div>
-      ) : (
-        currentArticle.sentences.map((s, idx) => {
-          const isActive = idx === currentIndex;
-          const isCaptured = capturedIds.includes(s.id);
-          return (
-            <div
-              key={s.id}
-              ref={isActive ? activeSentenceRef : null}
-              onClick={() => {
-                primeAudioContextSync();
-                setCurrentIndex(idx);
-                setShadowingResult(null);
-                setIsPlaying(true);
-              }}
-              className={`transition-all duration-300 cursor-pointer rounded-2xl p-3.5 -mx-3.5 ${
-                isActive
-                  ? 'opacity-100 bg-zinc-900/60 border border-zinc-800/80'
-                  : 'opacity-35 hover:opacity-75'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <p
-                  className={`leading-relaxed font-medium ${
-                    isActive ? 'text-xl md:text-2xl text-white' : 'text-base text-zinc-400'
-                  }`}
-                >
-                  {tokenizeSentence(s.en).map((word, wIdx) => {
-                    const cleanLower = cleanToken(word);
-                    const isKnownVocab = vocabList.some((v) => v.word === cleanLower);
-                    return (
-                      <span
-                        key={wIdx}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleWordClick(s.en, cleanZhPrefix(s.zh), wIdx, wIdx);
-                        }}
-                        className={`hover:text-amber-300 hover:underline decoration-amber-400/60 underline-offset-4 mr-1.5 inline-block ${
-                          isKnownVocab ? 'bg-amber-400/15 text-amber-200 px-1 rounded' : ''
-                        }`}
-                      >
-                        {word}
-                      </span>
-                    );
-                  })}
-                </p>
-                <div className="flex items-center gap-1 shrink-0">
-                  {isActive && isLooping && (
-                    <span className="text-xs bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full">
-                      🔒 循環
-                    </span>
-                  )}
-                  {isCaptured && (
-                    <span className="text-xs bg-amber-400/20 text-amber-300 px-2 py-0.5 rounded-full">
-                      💡
+        ) : (
+          currentArticle.sentences.map((s, idx) => {
+            const isActive = idx === currentIndex;
+            return (
+              <div
+                key={s.id}
+                ref={isActive ? activeSentenceRef : null}
+                onClick={() => {
+                  primeActiveAudioChannels(true);
+                  if (idx === currentIndex && isPlaying) {
+                    setReplayTick((t) => t + 1);
+                  } else {
+                    setCurrentIndex(idx);
+                  }
+                  setShadowingResult(null);
+                  setIsPlaying(true);
+                }}
+                className={`transition-all duration-300 cursor-pointer rounded-2xl p-4 -mx-3.5 ${
+                  isActive
+                    ? 'opacity-100 bg-zinc-900/70 border border-zinc-800/90'
+                    : 'opacity-60 hover:opacity-90'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p
+                    className={`leading-relaxed font-medium ${
+                      isActive ? lyricsClasses.activeEn : lyricsClasses.inactiveEn
+                    }`}
+                  >
+                    {tokenizeSentence(s.en).map((word, wIdx) => {
+                      const cleanLower = cleanToken(word);
+                      const isKnownVocab = vocabList.some((v) => v.word === cleanLower);
+                      return (
+                        <span
+                          key={wIdx}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleWordClick(s.en, cleanZhPrefix(s.zh), wIdx, wIdx);
+                          }}
+                          className={`hover:text-amber-300 hover:underline decoration-amber-400/60 underline-offset-4 mr-1.5 inline-block ${
+                            isKnownVocab ? 'bg-amber-400/15 text-amber-200 px-1 rounded' : ''
+                          }`}
+                        >
+                          {word}
+                        </span>
+                      );
+                    })}
+                  </p>
+                  {isActive && loopMode !== 'off' && (
+                    <span
+                      className={`text-xs px-2.5 py-0.5 rounded-full shrink-0 font-medium ${
+                        loopMode === 'single'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-400/20 text-amber-300'
+                      }`}
+                    >
+                      {loopMode === 'single' ? '🔂 單句循環' : '🔁 整篇循環'}
                     </span>
                   )}
                 </div>
-              </div>
 
-              {subtitleMode === 'bilingual' && (
-                <p
-                  className={`mt-2 leading-relaxed ${
-                    isActive ? 'text-base md:text-lg text-amber-200/90' : 'text-sm text-zinc-500'
-                  }`}
-                >
-                  {cleanZhPrefix(cleanZhPrefix(s.zh))}
-                </p>
-              )}
-            </div>
-          );
-        })
-      )}
-    </div>
-  );
+                {subtitleMode === 'bilingual' && (
+                  <p
+                    className={`mt-2.5 leading-relaxed ${
+                      isActive ? lyricsClasses.activeZh : lyricsClasses.inactiveZh
+                    }`}
+                  >
+                    {cleanZhPrefix(cleanZhPrefix(s.zh))}
+                  </p>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    );
+  };
 
   const renderNotesPanel = () => {
     const quizList = currentArticle.quiz || [];
@@ -2883,20 +3537,20 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">費曼內化筆記</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-white">費曼內化筆記</h2>
           <div className="flex items-center gap-1.5">
             <button
               onClick={exportToPdf}
               disabled={isExportingPdf}
-              className="flex items-center gap-1 text-xs bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-2.5 py-1.5 rounded-full transition disabled:opacity-50 cursor-pointer"
+              className="flex items-center gap-1.5 text-[13px] bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/40 px-3 py-1.5 min-h-[36px] rounded-full transition disabled:opacity-50 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
-              {isExportingPdf ? '生成 PDF 中...' : '輸出 PDF'}
+              {isExportingPdf ? '生成中...' : '輸出 PDF'}
             </button>
             <button
               onClick={copyNotionMarkdown}
-              className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 px-2.5 py-1.5 rounded-full transition cursor-pointer"
+              className="flex items-center gap-1.5 text-[13px] bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 px-3 py-1.5 min-h-[36px] rounded-full transition cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
               Notion
@@ -2909,47 +3563,30 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
           <button
             type="button"
             onClick={() => setShowSkeletonBox((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
           >
-            <span className="flex items-center gap-1.5 text-xs font-medium text-amber-300">
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-amber-300">
               <Sparkles className="w-4 h-4" />
               AI 概略骨架
-              {capturedForCurrent.length > 0 && (
-                <span className="text-[11px] text-zinc-400 font-normal">
-                  （含 {capturedForCurrent.length} 句金句）
-                </span>
-              )}
             </span>
-            <span className="flex items-center gap-1 text-[11px] text-zinc-400">
+            <span className="flex items-center gap-1 text-xs text-zinc-400">
               {showSkeletonBox ? '收合' : '防暴雷 · 點擊展開'}
-              {showSkeletonBox ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {showSkeletonBox ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </span>
           </button>
 
           {showSkeletonBox && (
-            <div className="px-4 pb-4 pt-1 space-y-3 border-t border-zinc-800/80">
-              <p className="text-sm text-zinc-200 leading-relaxed">
+            <div className="px-4 pb-4 pt-2 space-y-3 border-t border-zinc-800/80">
+              <p className="text-[15px] text-zinc-200 leading-relaxed">
                 <span className="text-zinc-400">一句話核心：</span>
                 {currentArticle.summary}
               </p>
-
-              {capturedForCurrent.length > 0 && (
-                <div className="space-y-1.5 pt-2 border-t border-zinc-800/80">
-                  <p className="text-xs text-zinc-400">你標記的靈感金句：</p>
-                  {capturedForCurrent.map((s) => (
-                    <div key={s.id} className="text-xs bg-zinc-950/70 p-2.5 rounded-xl text-zinc-300">
-                      <p>{cleanZhPrefix(cleanZhPrefix(s.zh))}</p>
-                      <p className="text-zinc-500 mt-0.5">{s.en}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
 
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {currentArticle.keywords.map((kw) => (
                   <span
                     key={kw}
-                    className="text-xs px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/20"
+                    className="text-[13px] px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/20"
                   >
                     {kw}
                   </span>
@@ -2963,14 +3600,14 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <p className="text-sm font-semibold text-white">🎯 核心理解測驗 (3–5 題)</p>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
+              <p className="text-base font-semibold text-white">🎯 核心理解測驗 (3–5 題)</p>
+              <p className="text-[13px] text-zinc-400 mt-0.5">
                 用簡單英文選擇題確認有沒有抓到文章重點
               </p>
             </div>
             {quizList.length > 0 && (
               <div className="flex items-center gap-1.5">
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 font-medium">
+                <span className="text-[13px] px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 font-medium">
                   {quizScore.answered}/{quizScore.total} 題 · 答對 {quizScore.correct}
                 </span>
                 <button
@@ -2983,18 +3620,18 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     })
                   }
                   title="重新作答"
-                  className="p-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition cursor-pointer"
+                  className="p-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   disabled={isGeneratingQuiz}
                   onClick={() => generateComprehensionQuiz(currentArticle)}
                   title="重新生成題目"
-                  className="p-1.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-amber-300 transition disabled:opacity-50 cursor-pointer"
+                  className="p-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-amber-300 transition disabled:opacity-50 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingQuiz ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-4 h-4 ${isGeneratingQuiz ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             )}
@@ -3002,39 +3639,39 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
           {quizList.length === 0 ? (
             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-4 text-center space-y-3">
-              <p className="text-xs text-zinc-400 leading-relaxed">
+              <p className="text-sm text-zinc-300 leading-relaxed">
                 聽完或讀完這篇後，按一下由 AI 針對文章核心出 3–5 題簡單英文測驗（結果會快取在本篇，不重複扣額度）。
               </p>
               <button
                 type="button"
                 disabled={isGeneratingQuiz}
                 onClick={() => generateComprehensionQuiz(currentArticle)}
-                className="w-full py-2.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                className="w-full py-3 min-h-[44px] rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-sm flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
               >
                 <Sparkles className={`w-4 h-4 ${isGeneratingQuiz ? 'animate-spin' : ''}`} />
                 {isGeneratingQuiz ? 'AI 出題中...' : '✨ 生成理解測驗'}
               </button>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               {quizList.map((q, qIdx) => {
                 const picked = currentAnswers[qIdx];
                 const isAnswered = typeof picked === 'number';
                 return (
                   <div
                     key={qIdx}
-                    className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3 space-y-2"
+                    className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5"
                   >
-                    <p className="text-xs font-medium text-zinc-100 leading-relaxed">
+                    <p className="text-[15px] font-medium text-zinc-100 leading-relaxed">
                       <span className="text-amber-300 mr-1.5">Q{qIdx + 1}.</span>
                       {q.question}
                     </p>
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       {q.options.map((opt, oIdx) => {
                         const isPicked = picked === oIdx;
                         const isRight = q.answerIndex === oIdx;
                         let styleClass =
-                          'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-amber-400/50';
+                          'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-amber-400/50';
                         if (isAnswered) {
                           if (isRight) {
                             styleClass =
@@ -3059,7 +3696,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                                 },
                               }))
                             }
-                            className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition flex items-start gap-2 ${styleClass}`}
+                            className={`w-full text-left px-3.5 py-2.5 min-h-[42px] rounded-xl border text-sm transition flex items-start gap-2 cursor-pointer ${styleClass}`}
                           >
                             <span className="font-semibold shrink-0">{String.fromCharCode(65 + oIdx)}.</span>
                             <span>{opt}</span>
@@ -3068,7 +3705,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       })}
                     </div>
                     {isAnswered && (
-                      <p className="text-[11px] text-amber-200/90 bg-zinc-900/80 rounded-lg px-2.5 py-2 leading-relaxed">
+                      <p className="text-[13px] text-amber-200 bg-zinc-900/80 rounded-xl px-3 py-2.5 leading-relaxed">
                         💡 {q.explanation}
                       </p>
                     )}
@@ -3084,20 +3721,20 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
           <button
             type="button"
             onClick={() => setShowPersonalNoteBox((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-zinc-800/40 transition cursor-pointer"
           >
-            <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+            <span className="text-sm font-semibold text-zinc-200 flex items-center gap-1.5">
               📝 我的重新詮釋（筆記／口述）
               {hasPersonalNote && (
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   已筆記
                 </span>
               )}
             </span>
             {showPersonalNoteBox ? (
-              <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+              <ChevronUp className="w-4 h-4 text-zinc-400" />
             ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              <ChevronDown className="w-4 h-4 text-zinc-400" />
             )}
           </button>
 
@@ -3110,12 +3747,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   setUserNotes((prev) => ({ ...prev, [currentArticle.id]: e.target.value }))
                 }
                 placeholder="用自己的話把這篇文章的核心道理記下來..."
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
               />
               <button
                 type="button"
                 onClick={handleVoiceNote}
-                className={`w-full py-2.5 rounded-full font-medium text-sm flex items-center justify-center gap-2 transition ${
+                className={`w-full py-2.5 min-h-[44px] rounded-full font-medium text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
                   isRecordingNote
                     ? 'bg-red-500 text-white animate-pulse'
                     : 'bg-amber-300 hover:bg-amber-200 text-zinc-950'
@@ -3136,8 +3773,8 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
           return (
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="text-sm font-medium text-zinc-200 flex items-center gap-1.5">
+                  <Globe className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>🔗 原文網址</span>
                 </span>
                 {!isEditingUrl && (
@@ -3147,9 +3784,9 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       setEditingSourceUrlArticleId(currentArticle.id);
                       setEditingSourceUrlValue(currentArticle.sourceUrl || '');
                     }}
-                    className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition inline-flex items-center gap-1 cursor-pointer"
+                    className="text-xs px-3 py-1.5 min-h-[34px] rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <Pencil className="w-3 h-3" />
+                    <Pencil className="w-3.5 h-3.5" />
                     {displayUrl ? '編輯' : '補上網址'}
                   </button>
                 )}
@@ -3185,22 +3822,22 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       }
                     }}
                     placeholder="貼上原文網址（如 https://...，留空可清除）"
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400/50"
                   />
                   <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setEditingSourceUrlArticleId(null)}
-                      className="px-3 py-1.5 rounded-full text-xs text-zinc-400 hover:text-zinc-200 border border-zinc-800 hover:border-zinc-700 transition inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-full text-xs text-zinc-300 hover:text-white border border-zinc-800 hover:border-zinc-700 transition inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3.5 h-3.5" />
                       取消
                     </button>
                     <button
                       type="submit"
-                      className="px-3 py-1.5 rounded-full text-xs font-medium bg-amber-300 hover:bg-amber-200 text-zinc-950 transition inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-amber-300 hover:bg-amber-200 text-zinc-950 transition inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <Check className="w-3 h-3" />
+                      <Check className="w-3.5 h-3.5" />
                       儲存網址
                     </button>
                   </div>
@@ -3210,12 +3847,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   href={displayUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="block text-xs text-amber-300/90 hover:text-amber-200 underline underline-offset-2 break-all leading-relaxed"
+                  className="block text-sm text-amber-300/90 hover:text-amber-200 underline underline-offset-2 break-all leading-relaxed"
                 >
                   {displayUrl}
                 </a>
               ) : (
-                <p className="text-xs text-zinc-500 leading-relaxed">
+                <p className="text-[13px] text-zinc-400 leading-relaxed">
                   尚未填寫原文網址（補上後輸出 PDF 會自動附在文末）
                 </p>
               )}
@@ -3234,15 +3871,31 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       if (levelFilter !== 'all' && artLevel !== levelFilter) return false;
       const artTopic = inferTopicFromArticle(a);
       if (topicFilter !== 'all' && artTopic !== topicFilter) return false;
+      if (!matchesArticleSearch({ ...a, topic: artTopic }, librarySearch)) return false;
       return true;
     }),
     librarySortOrder
   );
 
+  const availableLibraryTopics = getAvailableLibraryTopics(articles);
+  const displayedLibraryTopics =
+    topicFilter !== 'all' && !availableLibraryTopics.includes(topicFilter)
+      ? [...availableLibraryTopics, topicFilter]
+      : availableLibraryTopics;
+
+  const filteredVocab = vocabList.filter((v) => matchesVocabSearch(v, vocabSearch));
+  const dailyDue = countDailyDueReviews(vocabList, builtinSrs, builtinListeningSrs);
+
   return (
-    <div className="h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
+    <div className="app-shell-root h-[100dvh] overflow-hidden pt-[env(safe-area-inset-top)] bg-zinc-950 text-zinc-100 flex flex-col md:flex-row selection:bg-amber-400/30">
       {toastMsg && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-zinc-800/95 border border-amber-400/30 text-amber-200 text-xs px-4 py-2 rounded-full shadow-xl backdrop-blur">
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:right-6 md:bottom-6 z-50 pointer-events-none w-max max-w-[calc(100vw-2rem)] sm:max-w-md bg-zinc-800/95 border border-amber-400/30 text-amber-200 text-[13px] sm:text-sm font-medium px-4 py-2 rounded-2xl text-center leading-snug shadow-2xl backdrop-blur ${
+            activeTab === 'player'
+              ? 'bottom-[calc(15.25rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           {toastMsg}
         </div>
       )}
@@ -3251,26 +3904,37 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       {selectedWord && (
         <div
           onClick={closeWordLookup}
-          className="fixed inset-0 z-50 bg-black/60 flex items-end md:items-center justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4"
+          className="fixed inset-0 z-50 bg-black/65 flex items-end md:items-center justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl"
           >
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-xl font-bold text-white">{selectedWord.word}</h3>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h3 className="text-2xl font-bold text-white [overflow-wrap:anywhere]">{selectedWord.word}</h3>
                   <button
-                    onClick={() => speakText(selectedWord.word, 'en-US', playSessionRef.current)}
-                    className="p-1.5 rounded-full bg-amber-400/20 text-amber-300"
+                    onClick={() => {
+                      primeActiveAudioChannels(false);
+                      speakText(selectedWord.word, 'en-US', playSessionRef.current);
+                    }}
+                    aria-label={`播放 ${selectedWord.word}`}
+                    className="p-2 rounded-full bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 transition cursor-pointer"
                   >
                     <Volume2 className="w-4 h-4" />
                   </button>
                 </div>
-                <p className="text-xs text-zinc-400 mt-0.5">{selectedWord.phonetic}</p>
+                {selectedWord.phonetic && (
+                  <p className="text-sm text-zinc-400 mt-1">{selectedWord.phonetic}</p>
+                )}
               </div>
-              <button onClick={closeWordLookup} className="text-zinc-500 p-1">
+              <button
+                type="button"
+                onClick={closeWordLookup}
+                aria-label="關閉單字查詢"
+                className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer shrink-0"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -3278,7 +3942,8 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               const tokens = tokenizeSentence(selectedWord.sentenceEn);
               const prevR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'prev');
               const nextR = extendPhraseRange(tokens, selectedWord.start, selectedWord.end, 'next');
-              const btn = 'flex-1 py-1.5 rounded-full border border-zinc-700 text-zinc-300 text-xs disabled:opacity-30';
+              const btn =
+                'flex-1 py-2 min-h-[38px] rounded-full border border-zinc-700 hover:border-amber-400/50 text-zinc-200 text-[13px] font-medium disabled:opacity-30 transition cursor-pointer';
               return (
                 <div className="flex gap-2">
                   <button
@@ -3298,14 +3963,14 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 </div>
               );
             })()}
-            <p className="text-base text-amber-200">{selectedWord.meaning}</p>
-            <div className="bg-zinc-950 rounded-xl p-3 text-xs space-y-1">
-              <p className="text-zinc-300">{selectedWord.sentenceEn}</p>
-              <p className="text-zinc-500">{selectedWord.sentenceZh}</p>
+            <p className="text-lg font-medium text-amber-200 break-words">{selectedWord.meaning}</p>
+            <div className="bg-zinc-950 rounded-2xl p-3.5 text-sm space-y-1.5 leading-relaxed">
+              <p className="text-zinc-200">{selectedWord.sentenceEn}</p>
+              <p className="text-zinc-400">{selectedWord.sentenceZh}</p>
             </div>
             <button
               onClick={addSelectedToVocab}
-              className="w-full py-2.5 rounded-full bg-amber-300 text-zinc-950 font-semibold text-sm"
+              className="w-full py-3 min-h-[46px] rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-base transition cursor-pointer"
             >
               + 加入無壓力生字庫
             </button>
@@ -3313,82 +3978,290 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         </div>
       )}
 
-      {/* 四大興趣主題抓外媒彈窗 */}
-      {showFeedModal && (
-        <div
-          onClick={() => setShowFeedModal(false)}
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg md:max-w-4xl bg-zinc-900 border border-zinc-800 rounded-3xl p-5 md:p-6 space-y-4 max-h-[85dvh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-                <Globe className="w-5 h-5 text-amber-300" />
-                依興趣主題抓取英文長文
-              </h3>
-              <button onClick={() => setShowFeedModal(false)} className="text-zinc-500">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              依你的六大興趣分組，抓入後會自動依句長與用字算出 <span className="text-emerald-300 font-medium">Easy</span> / <span className="text-amber-300 font-medium">Med</span> / <span className="text-rose-300 font-medium">Hard</span> 難度標籤。
-            </p>
+      {/* 抓外媒文章探索彈窗 */}
+      {showFeedModal && (() => {
+        const pinnedSet = new Set(pinnedFeedUrls);
+        const visibleFeeds = filterFeedCatalog(RSS_FEEDS, {
+          topicTab: feedTopicTab,
+          levelFilter: feedLevelFilter,
+          pinnedUrls: pinnedFeedUrls,
+        });
+        const topicCounts = TOPIC_LIST.reduce<Record<TopicCategory, number>>((acc, tp) => {
+          acc[tp] = RSS_FEEDS.filter((f) => f.topic === tp).length;
+          return acc;
+        }, {} as Record<TopicCategory, number>);
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {TOPIC_LIST.map((topicName) => {
-                const feedsInTopic = RSS_FEEDS.filter((f) => f.topic === topicName);
-                return (
-                  <div key={topicName} className="space-y-1.5">
-                    <div className="text-xs font-semibold text-amber-300/90 px-1">{topicName}</div>
-                    <div className="space-y-1.5">
-                      {feedsInTopic.map((feed) => {
-                        const isLoading = fetchingFeedUrl === feed.url;
-                        return (
-                          <button
-                            key={feed.url}
-                            disabled={fetchingFeedUrl !== null}
-                            onClick={() => handleFetchFromWeb(feed)}
-                            className="w-full flex items-center justify-between gap-2 p-3 rounded-2xl bg-zinc-950 hover:bg-zinc-800/80 border border-zinc-800 text-left transition disabled:opacity-50 cursor-pointer"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-medium text-white truncate md:whitespace-normal md:leading-snug">{feed.name}</p>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className={`text-[11px] px-2 py-0.5 rounded-full border font-medium ${difficultyBadgeClass(feed.hintLevel)}`}>
-                                {feed.hintLevel}
-                              </span>
-                              <span className="text-xs px-2.5 py-1 rounded-full bg-amber-400/15 text-amber-300 flex items-center gap-1">
-                                <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
-                                {isLoading ? '抓取中...' : '抓一篇'}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+        return (
+          <div
+            onClick={() => setShowFeedModal(false)}
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="feed-modal-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl h-[86dvh] md:h-[78dvh] bg-zinc-900 border border-zinc-800 rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+            >
+              {/* 頂部標題列 */}
+              <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-5 h-5 text-amber-300 shrink-0" />
+                  <h3 id="feed-modal-title" className="text-lg sm:text-xl font-bold text-white truncate">
+                    抓外媒文章
+                  </h3>
+                  <span className="hidden sm:inline text-xs text-zinc-500 shrink-0">
+                    共 {RSS_FEEDS.length} 個來源
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowFeedModal(false)}
+                  aria-label="關閉抓外媒彈窗"
+                  className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* 手機版單排橫向主題列 */}
+              <div
+                aria-label="外媒主題分類"
+                className="md:hidden border-b border-zinc-800/80 px-4 py-2.5 flex items-center gap-1.5 overflow-x-auto shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setFeedTopicTab('favorites')}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                    feedTopicTab === 'favorites'
+                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  ★ 常用{pinnedFeedUrls.length > 0 ? ` (${pinnedFeedUrls.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedTopicTab('all')}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                    feedTopicTab === 'all'
+                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  全部
+                </button>
+                {TOPIC_LIST.map((topicName) => (
+                  <button
+                    key={topicName}
+                    type="button"
+                    onClick={() => setFeedTopicTab(topicName)}
+                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs border transition cursor-pointer ${
+                      feedTopicTab === topicName
+                        ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                        : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    {topicName}
+                  </button>
+                ))}
+              </div>
+
+              {/* 彈窗主體：桌面左側欄 + 右側清單 */}
+              <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+                {/* 桌面版左側主題欄 */}
+                <aside
+                  aria-label="外媒主題側邊欄"
+                  className="hidden md:flex md:flex-col w-44 shrink-0 border-r border-zinc-800/80 bg-zinc-950/50 p-3 space-y-1 overflow-y-auto"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setFeedTopicTab('favorites')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                      feedTopicTab === 'favorites'
+                        ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <span>★ 常用</span>
+                    <span className="text-xs text-zinc-500 tabular-nums">{pinnedFeedUrls.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFeedTopicTab('all')}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                      feedTopicTab === 'all'
+                        ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    <span>全部</span>
+                    <span className="text-xs text-zinc-500 tabular-nums">{RSS_FEEDS.length}</span>
+                  </button>
+                  <div className="my-1.5 border-t border-zinc-800/80" />
+                  {TOPIC_LIST.map((topicName) => (
+                    <button
+                      key={topicName}
+                      type="button"
+                      onClick={() => setFeedTopicTab(topicName)}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm transition cursor-pointer ${
+                        feedTopicTab === topicName
+                          ? 'bg-amber-400/15 text-amber-200 font-semibold'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                      }`}
+                    >
+                      <span>{topicName}</span>
+                      <span className="text-xs text-zinc-500 tabular-nums">{topicCounts[topicName]}</span>
+                    </button>
+                  ))}
+                </aside>
+
+                {/* 右側難度篩選 + 頻道卡片區 */}
+                <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+                  <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-800/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                      {(['all', 'Easy', 'Med', 'Hard'] as const).map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setFeedLevelFilter(lvl)}
+                          className={`px-2.5 py-1 rounded-full text-xs border transition cursor-pointer ${
+                            feedLevelFilter === lvl
+                              ? 'bg-zinc-100 text-zinc-950 border-zinc-100 font-semibold'
+                              : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:text-white'
+                          }`}
+                        >
+                          {lvl === 'all' ? '全部' : lvl}
+                        </button>
+                      ))}
                     </div>
+                    <button
+                      type="button"
+                      disabled={fetchingFeedUrl !== null || visibleFeeds.length === 0}
+                      onClick={() => handleFetchRandomFeed(visibleFeeds)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/30 transition disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      <Dices className={`w-3.5 h-3.5 ${isRandomFetching ? 'animate-spin' : ''}`} />
+                      {isRandomFetching ? '挑選中...' : '隨機抓一篇'}
+                    </button>
                   </div>
-                );
-              })}
+
+                  <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+                    {visibleFeeds.length === 0 ? (
+                      <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center px-4 space-y-3">
+                        <p className="text-sm text-zinc-300">
+                          {feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0
+                            ? '還沒有釘選常用來源 — 點擊任一頻道卡片右側的 ☆ 即可加入常用'
+                            : '目前篩選條件下沒有符合的來源'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0) {
+                              setFeedTopicTab('all');
+                            } else {
+                              setFeedLevelFilter('all');
+                            }
+                          }}
+                          className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer"
+                        >
+                          {feedTopicTab === 'favorites' && pinnedFeedUrls.length === 0 ? '瀏覽全部來源' : '顯示全部難度'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3 content-start">
+                        {visibleFeeds.map((feed) => {
+                          const isLoading = fetchingFeedUrl === feed.url;
+                          const isPinned = pinnedSet.has(feed.url);
+                          return (
+                            <div
+                              key={feed.url}
+                              className={`flex items-center gap-2 rounded-2xl border transition ${
+                                isLoading
+                                  ? 'bg-amber-400/10 border-amber-400/40'
+                                  : 'bg-zinc-950/90 hover:bg-zinc-800/75 border-zinc-800 hover:border-zinc-700'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                disabled={fetchingFeedUrl !== null}
+                                onClick={() => handleFetchFromWeb(feed)}
+                                className="flex-1 min-w-0 py-3 pl-3.5 pr-1 text-left transition disabled:opacity-50 cursor-pointer rounded-l-2xl"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[15px] font-semibold text-white truncate">
+                                    {feed.name}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                                  {isLoading ? (
+                                    <span className="inline-flex items-center gap-1.5 text-xs text-amber-300 font-medium">
+                                      <RefreshCw className="w-3 h-3 animate-spin" />
+                                      抓取中...
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-zinc-400 truncate">
+                                      {(feedTopicTab === 'all' || feedTopicTab === 'favorites')
+                                        ? `${feed.topic} · `
+                                        : ''}
+                                      {feed.subtitle}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-1.5 pr-2 shrink-0">
+                                <span
+                                  className={`text-[11px] px-2 py-0.5 rounded-full border font-semibold ${difficultyBadgeClass(
+                                    feed.hintLevel
+                                  )}`}
+                                >
+                                  {feed.hintLevel}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinnedFeed(feed.url)}
+                                  aria-label={isPinned ? `取消釘選 ${feed.name}` : `釘選 ${feed.name} 到常用`}
+                                  title={isPinned ? '從常用移除' : '釘選到常用'}
+                                  className={`w-9 h-9 rounded-xl inline-flex items-center justify-center transition cursor-pointer ${
+                                    isPinned
+                                      ? 'text-amber-300 bg-amber-400/15 hover:bg-amber-400/25'
+                                      : 'text-zinc-500 hover:text-amber-200 hover:bg-zinc-800'
+                                  }`}
+                                >
+                                  <Star className={`w-4 h-4 ${isPinned ? 'fill-current' : ''}`} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 匯入文章彈窗 */}
       {showImportModal && (
         <div
           onClick={() => setShowImportModal(false)}
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4"
+            className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-4 max-h-[90dvh] overflow-y-auto"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-white">貼上英文文章或網址生成雙語有聲書</h3>
-              <button onClick={() => setShowImportModal(false)} className="text-zinc-500">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xl font-bold text-white">貼上英文文章或網址生成雙語有聲書</h3>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                aria-label="關閉匯入文章彈窗"
+                className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer shrink-0"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -3398,12 +4271,12 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 value={importTitle}
                 onChange={(e) => setImportTitle(e.target.value)}
                 placeholder="文章標題（選填）"
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400/50"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base text-white focus:outline-none focus:border-amber-400/50"
               />
               <select
                 value={importTopic}
                 onChange={(e) => setImportTopic(e.target.value as TopicCategory)}
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400/50"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base text-white focus:outline-none focus:border-amber-400/50"
               >
                 {TOPIC_LIST.map((t) => (
                   <option key={t} value={t}>
@@ -3417,9 +4290,9 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
               placeholder="在這裡貼上任何英文文章內容，或直接貼上外媒網址（https://...）..."
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-sm text-white focus:outline-none focus:border-amber-400/50"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-base text-white focus:outline-none focus:border-amber-400/50"
             />
-            <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
+            <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={simplifyLevel}
@@ -3431,7 +4304,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <button
               disabled={isImportingAI}
               onClick={handleImportArticle}
-              className="w-full py-3 rounded-full bg-amber-300 hover:bg-amber-200 disabled:opacity-50 text-zinc-950 font-semibold text-sm"
+              className="w-full py-3 min-h-[46px] rounded-full bg-amber-300 hover:bg-amber-200 disabled:opacity-50 text-zinc-950 font-bold text-base transition cursor-pointer"
             >
               {isImportingAI ? '✨ 正在處理中...' : '建立雙語有聲書並開始聽'}
             </button>
@@ -3439,96 +4312,106 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         </div>
       )}
 
-      {/* 設定與 API Key 彈窗 */}
+      {/* 設定與偏好彈窗 */}
       {showSettingsModal && (
         <div
           onClick={() => setShowSettingsModal(false)}
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 space-y-4 max-h-[90dvh] overflow-y-auto"
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-5 sm:p-6 space-y-5 max-h-[90dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-white">AI 引擎與播放微調</h3>
-              <button onClick={() => setShowSettingsModal(false)} className="text-zinc-500">
+              <h3 className="text-xl font-bold text-white">設定與閱讀偏好</h3>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                aria-label="關閉設定"
+                className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs text-zinc-300 font-medium">Gemini API Key（AIzaSy 格式）</label>
-                <a
-                  href="https://aistudio.google.com/app/apikey"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] text-amber-300 underline"
-                >
-                  前往 Google AI Studio 申請 ↗
-                </a>
-              </div>
-              <input
-                type="password"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="貼上 AIzaSy 開頭的標準金鑰"
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400/50"
-              />
-              <p className="text-[11px] text-zinc-500 leading-relaxed">
-                未填金鑰時一樣可享 0.3 秒極速中文翻譯；填入標準金鑰後，系統會在背景自動進行上下文語義潤飾與語境單字對齊。
-              </p>
-            </div>
 
-            <div className="space-y-2 pt-2 border-t border-zinc-800">
-              <div className="flex justify-between text-xs">
-                <span className="text-zinc-400">句尾呼吸留白時間</span>
-                <span className="text-amber-300 font-medium">{pauseGap} 秒</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={3}
-                step={0.3}
-                value={pauseGap}
-                onChange={(e) => setPauseGap(parseFloat(e.target.value))}
-                className="w-full accent-amber-300"
-              />
-            </div>
-
-            <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-medium text-zinc-200">查字關閉後自動續播</div>
-                <div className="text-[11px] text-zinc-500 leading-snug">
-                  查生字時會立刻暫停朗讀；關閉查字視窗時自動接續播放（關閉則維持暫停）。
+            {/* 1. 帳號與同步狀態 */}
+            <div className="rounded-2xl bg-zinc-950/70 border border-zinc-800 p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
+                  <span className="text-sm font-semibold text-white truncate">{authSession.username}</span>
                 </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {authSession.isGuest ? '訪客模式（本機儲存）' : '雲端帳號（資料與偏好同步中）'}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAutoResumeAfterLookup((v) => !v)}
-                className={`shrink-0 px-3 py-1 rounded-full text-xs font-medium border transition cursor-pointer ${
-                  autoResumeAfterLookup
-                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                    : 'bg-zinc-950 border-zinc-700 text-zinc-400'
-                }`}
+                onClick={() => {
+                  setShowSettingsModal(false);
+                  handleLogout();
+                }}
+                className="shrink-0 px-3.5 py-2 min-h-[38px] rounded-full bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-amber-300 transition cursor-pointer"
               >
-                {autoResumeAfterLookup ? '開啟' : '維持暫停'}
+                切換帳號 / 登出
               </button>
             </div>
 
+            {/* 2. 全站閱讀字體大小 */}
+            <div className="space-y-2.5 pt-1 border-t border-zinc-800">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-zinc-200">閱讀字體大小</span>
+                <span className="text-xs text-zinc-400">同步套用至精讀全文區</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'standard', label: '標準' },
+                    { id: 'large', label: '大' },
+                    { id: 'xlarge', label: '特大' },
+                  ] as const
+                ).map((opt) => {
+                  const active = readingFontScale === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateReadingFontScale(opt.id)}
+                      className={`py-2.5 min-h-[42px] rounded-xl text-sm font-semibold border transition cursor-pointer ${
+                        active
+                          ? 'bg-amber-300 text-zinc-950 border-amber-300'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-amber-400/50 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3. 朗讀語音選擇 */}
             {(() => {
+              const isAiMode = voiceEngine === 'ai';
               const enOptions = getCuratedVoiceOptions(availableVoices, 'en-US');
               const zhOptions = getCuratedVoiceOptions(availableVoices, 'zh-TW');
+              const aiEnOptions = getAiVoiceOptions('en-US');
+              const aiZhOptions = getAiVoiceOptions('zh-TW');
               const enInstalledCount = enOptions.filter((o) => o.installed).length;
               const zhInstalledCount = zhOptions.filter((o) => o.installed).length;
+              const inspectedVoices = inspectDeviceVoices(availableVoices);
               const enSelectValue = normalizeVoicePreference(
                 'en-US',
                 preferredEnVoice,
-                availableVoices
+                availableVoices,
+                voiceEngine
               );
               const zhSelectValue = normalizeVoicePreference(
                 'zh-TW',
                 preferredZhVoice,
-                availableVoices
+                availableVoices,
+                voiceEngine
               );
               const refreshDeviceVoices = () => {
                 if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -3537,22 +4420,71 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               };
 
               return (
-                <div className="pt-2 border-t border-zinc-800 space-y-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">
-                      朗讀語音選擇（精選高音質 · 依本機裝置儲存）
+                <div className="pt-3 border-t border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-sm font-semibold text-zinc-200">
+                      朗讀語音（{isAiMode ? 'Edge AI 高音質' : '本機高音質'}）
                     </div>
-                    <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                      已自動過濾搞怪與機器人語音，每種腔調各選用本機最高音質人聲；若需吃 iPhone「輔助使用」系統語音請選「跟隨系統預設」。
+                    <div className="flex items-center gap-1 rounded-full bg-zinc-950 border border-zinc-800 p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-pressed={isAiMode}
+                        onClick={() => {
+                          resetAiTtsCircuitBreaker();
+                          setAiTtsStatus('ready');
+                          updateVoiceEngine('ai');
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
+                          isAiMode
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        AI 高音質（推薦）
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!isAiMode}
+                        onClick={() => updateVoiceEngine('local')}
+                        className={`px-3 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
+                          !isAiMode
+                            ? 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        僅本機語音
+                      </button>
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    {isAiMode
+                      ? '由 Cloudflare 代理微軟 AI 真人語音（0 Gemini Token 消耗），iPhone 免裝音色包即可選男女英美腔；斷網時自動切換本機語音。'
+                      : '順位：高音質 > 增強音質 > 一般音質（已過濾機械音）。若已下載高音質卻未顯示，請重開瀏覽器或選「跟隨系統預設」。'}
+                  </p>
+
+                  {isAiMode && aiTtsStatus === 'fallback' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetAiTtsCircuitBreaker();
+                        setAiTtsStatus('ready');
+                        showToast('✅ 已重設連線狀態，下次播音將重試 AI 高音質');
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-200 hover:bg-amber-500/15 transition cursor-pointer"
+                    >
+                      📶 目前因離線／連線異常暫由本機語音代唸（點此立即重試 AI 高音質）
+                    </button>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-zinc-300">
                       <span>英文語音</span>
-                      <span className="text-zinc-500">
-                        {availableVoices.length > 0
-                          ? `可用 ${enInstalledCount} / ${enOptions.length} 角色`
+                      <span className="text-zinc-400">
+                        {isAiMode
+                          ? `AI 雲端 ${aiEnOptions.length} / ${aiEnOptions.length} 角色可用`
+                          : availableVoices.length > 0
+                          ? `本機可用 ${enInstalledCount} / ${enOptions.length} 角色`
                           : '偵測裝置語音中'}
                       </span>
                     </div>
@@ -3560,39 +4492,47 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       <select
                         aria-label="英文朗讀語音"
                         value={enSelectValue}
-                        onChange={(e) => setPreferredEnVoice(e.target.value)}
+                        onChange={(e) => updatePreferredEnVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
+                        className="flex-1 min-w-0 px-3 py-2 min-h-[42px] rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        {enOptions.map((opt) => (
-                          <option
-                            key={opt.id}
-                            value={opt.id}
-                            disabled={availableVoices.length > 0 && !opt.installed}
-                          >
-                            {opt.optionText}
-                          </option>
-                        ))}
+                        {isAiMode
+                          ? aiEnOptions.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.optionText}
+                              </option>
+                            ))
+                          : enOptions.map((opt) => (
+                              <option
+                                key={opt.id}
+                                value={opt.id}
+                                disabled={availableVoices.length > 0 && !opt.installed}
+                              >
+                                {opt.optionText}
+                              </option>
+                            ))}
                         <option value={VOICE_PREF_SYSTEM}>
-                          跟隨系統預設（套用系統輔助使用聲音）
+                          跟隨系統預設（停用 AI、套用系統聲音）
                         </option>
                       </select>
                       <button
                         type="button"
                         onClick={() => previewVoice('en-US')}
-                        className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                        className="shrink-0 px-3.5 py-2 min-h-[42px] rounded-xl text-sm font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
                       >
                         試聽
                       </button>
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-zinc-300">
                       <span>中文語音</span>
-                      <span className="text-zinc-500">
-                        {availableVoices.length > 0
-                          ? `可用 ${zhInstalledCount} / ${zhOptions.length} 角色`
+                      <span className="text-zinc-400">
+                        {isAiMode
+                          ? `AI 雲端 ${aiZhOptions.length} / ${aiZhOptions.length} 角色可用`
+                          : availableVoices.length > 0
+                          ? `本機可用 ${zhInstalledCount} / ${zhOptions.length} 角色`
                           : '偵測裝置語音中'}
                       </span>
                     </div>
@@ -3600,61 +4540,249 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       <select
                         aria-label="中文朗讀語音"
                         value={zhSelectValue}
-                        onChange={(e) => setPreferredZhVoice(e.target.value)}
+                        onChange={(e) => updatePreferredZhVoice(e.target.value)}
                         onFocus={refreshDeviceVoices}
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-amber-300/60"
+                        className="flex-1 min-w-0 px-3 py-2 min-h-[42px] rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-amber-300/60"
                       >
-                        {zhOptions.map((opt) => (
-                          <option
-                            key={opt.id}
-                            value={opt.id}
-                            disabled={availableVoices.length > 0 && !opt.installed}
-                          >
-                            {opt.optionText}
-                          </option>
-                        ))}
+                        {isAiMode
+                          ? aiZhOptions.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.optionText}
+                              </option>
+                            ))
+                          : zhOptions.map((opt) => (
+                              <option
+                                key={opt.id}
+                                value={opt.id}
+                                disabled={availableVoices.length > 0 && !opt.installed}
+                              >
+                                {opt.optionText}
+                              </option>
+                            ))}
                         <option value={VOICE_PREF_SYSTEM}>
-                          跟隨系統預設（套用系統輔助使用聲音）
+                          跟隨系統預設（停用 AI、套用系統聲音）
                         </option>
                       </select>
                       <button
                         type="button"
                         onClick={() => previewVoice('zh-TW')}
-                        className="shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                        className="shrink-0 px-3.5 py-2 min-h-[42px] rounded-xl text-sm font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
                       >
                         試聽
                       </button>
                     </div>
                   </div>
+
+                  {!isAiMode && (
+                    <details
+                      onToggle={(e) => {
+                        if (e.currentTarget.open) refreshDeviceVoices();
+                      }}
+                      className="pt-1 text-xs text-zinc-400"
+                    >
+                      <summary className="cursor-pointer select-none text-zinc-300 hover:text-white transition">
+                        查看本機偵測到的語音與安裝路徑（{inspectedVoices.length} 個）
+                      </summary>
+                      <div className="mt-2 p-3 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-2">
+                        <div className="text-xs text-zinc-400 leading-relaxed">
+                          iPhone 系統限制：iOS Safari 會隱藏下載的高音質，只把預設一般音質交給本機 API；建議切回上方「AI 高音質（推薦）」即可免裝即用！
+                        </div>
+                        {inspectedVoices.length === 0 ? (
+                          <div className="text-zinc-400">
+                            尚未偵測到語音清單，可先點上方「試聽」或重新開啟瀏覽器。
+                          </div>
+                        ) : (
+                          <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                            {inspectedVoices.map((v, idx) => (
+                              <div
+                                key={`${v.voiceURI || v.name}-${idx}`}
+                                className="flex items-center justify-between gap-2 text-xs py-1 border-b border-zinc-800/60 last:border-b-0"
+                              >
+                                <div className="min-w-0 truncate text-zinc-300">
+                                  <span>{v.name}</span>{' '}
+                                  <span className="text-zinc-500">({v.lang})</span>
+                                </div>
+                                <span
+                                  className={`shrink-0 px-2 py-0.5 rounded text-[11px] ${
+                                    v.filteredOut
+                                      ? 'bg-zinc-800 text-zinc-400'
+                                      : v.qualityTier === 'premium'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : v.qualityTier === 'enhanced'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-zinc-800 text-zinc-300'
+                                  }`}
+                                >
+                                  {v.filterReason || v.qualityLabel}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  )}
                 </div>
               );
             })()}
 
-            <div className="pt-2 border-t border-zinc-800 space-y-1 text-[11px] text-zinc-500 leading-relaxed">
-              <div className="text-zinc-300 font-medium">內建單字庫資料來源與授權標註</div>
-              <p>
-                • TOEIC 雙語詞庫：
-                <a
-                  href="https://huggingface.co/datasets/kknono668/toeic-vocab-tw"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-amber-300/80 underline"
+            {/* 4. 中英文獨立語速與播放節奏 */}
+            <div className="space-y-3 pt-3 border-t border-zinc-800">
+              <div className="space-y-2">
+                <div className="flex justify-between text-xs">
+                  <span className="text-zinc-300 font-medium">英文朗讀語速</span>
+                  <span className="text-amber-300 font-semibold">{formatRateCompact(speechRateEn)}</span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {EN_SPEECH_RATE_PRESETS.map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => updateSpeechRateEn(rate)}
+                      className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                        speechRateEn === rate
+                          ? 'bg-amber-300 text-zinc-950 border-amber-300'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {formatRateCompact(rate)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex justify-between text-xs">
+                  <span className="text-zinc-300 font-medium">中文朗讀語速</span>
+                  <span className="text-sky-300 font-semibold">{formatRateCompact(speechRateZh)}</span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {ZH_SPEECH_RATE_PRESETS.map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => updateSpeechRateZh(rate)}
+                      className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                        speechRateZh === rate
+                          ? 'bg-sky-400 text-zinc-950 border-sky-400'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-sky-400/50'
+                      }`}
+                    >
+                      {formatRateCompact(rate)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <div className="flex justify-between text-sm">
+                  <span className="text-zinc-300">句尾呼吸留白時間</span>
+                  <span className="text-amber-300 font-medium">{pauseGap} 秒</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={3}
+                  step={0.3}
+                  value={pauseGap}
+                  onChange={(e) => updatePauseGap(parseFloat(e.target.value))}
+                  className="w-full accent-amber-300"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800/70 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-zinc-200">查字關閉後自動續播</div>
+                  <div className="text-xs text-zinc-400 leading-snug mt-0.5">
+                    查生字時會暫停朗讀；關閉查字視窗後自動續播。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateAutoResumeAfterLookup(!autoResumeAfterLookup)}
+                  className={`shrink-0 px-3.5 py-1.5 min-h-[38px] rounded-full text-xs font-semibold border transition cursor-pointer ${
+                    autoResumeAfterLookup
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-zinc-950 border-zinc-700 text-zinc-400'
+                  }`}
                 >
-                  kknono668/toeic-vocab-tw
-                </a>
-                （CC BY-SA 4.0）
-              </p>
-              <p>
-                • NGSL 2818 日常高頻：RealKai42/qwerty-learner · 補充例句：KyleBing/english-vocabulary
-              </p>
+                  {autoResumeAfterLookup ? '開啟' : '維持暫停'}
+                </button>
+              </div>
             </div>
+
+            {/* 5. 進階設定（摺疊收納） */}
+            <details className="pt-3 border-t border-zinc-800 space-y-3">
+              <summary className="cursor-pointer select-none text-sm font-semibold text-zinc-300 hover:text-white transition">
+                進階設定（Gemini 金鑰、快捷鍵與詞庫授權）
+              </summary>
+
+              <div className="pt-3 space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-zinc-300 font-medium">Gemini API Key（AIzaSy 格式）</label>
+                    <a
+                      href="https://aistudio.google.com/app/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-amber-300 underline"
+                    >
+                      前往申請 ↗
+                    </a>
+                  </div>
+                  <input
+                    type="password"
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                    placeholder="貼上 AIzaSy 開頭的標準金鑰"
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-400/50"
+                  />
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    未填金鑰時一樣可享 0.3 秒極速中文翻譯；填入標準金鑰後，系統會在背景自動進行上下文語義潤飾與語境單字對齊。
+                  </p>
+                </div>
+
+                <div className="bg-zinc-950/70 border border-zinc-800 rounded-2xl p-3.5 space-y-2 text-xs text-zinc-300">
+                  <div className="flex items-center gap-1.5 text-white font-semibold">
+                    <Keyboard className="w-4 h-4 text-amber-300" />
+                    電腦版鍵盤快捷鍵
+                  </div>
+                  <div className="flex justify-between"><span>播放 / 暫停</span><kbd className="text-zinc-200 font-mono">Space</kbd></div>
+                  <div className="flex justify-between"><span>上一句</span><kbd className="text-zinc-200 font-mono">←</kbd></div>
+                  <div className="flex justify-between"><span>下一句</span><kbd className="text-zinc-200 font-mono">→</kbd></div>
+                  <div className="flex justify-between"><span>從頭播放</span><kbd className="text-zinc-200 font-mono">R</kbd></div>
+                  <div className="flex justify-between"><span>切換循環模式</span><kbd className="text-zinc-200 font-mono">L</kbd></div>
+                  <div className="flex justify-between"><span>切換字幕模式</span><kbd className="text-zinc-200 font-mono">M</kbd></div>
+                  <div className="flex justify-between"><span>關閉視窗／選單</span><kbd className="text-zinc-200 font-mono">Esc</kbd></div>
+                </div>
+
+                <div className="space-y-1 text-xs text-zinc-400 leading-relaxed">
+                  <div className="text-zinc-300 font-medium">內建單字庫資料來源與授權標註</div>
+                  <p>
+                    • TOEIC 雙語詞庫：
+                    <a
+                      href="https://huggingface.co/datasets/kknono668/toeic-vocab-tw"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-amber-300/90 underline"
+                    >
+                      kknono668/toeic-vocab-tw
+                    </a>
+                    （CC BY-SA 4.0）
+                  </p>
+                  <p>
+                    • NGSL 2818 日常高頻：RealKai42/qwerty-learner · 補充例句：KyleBing/english-vocabulary
+                  </p>
+                </div>
+              </div>
+            </details>
 
             <button
               onClick={() => {
                 setShowSettingsModal(false);
                 showToast('設定已儲存');
               }}
-              className="w-full py-2.5 rounded-full bg-amber-300 text-zinc-950 font-semibold text-sm"
+              className="w-full py-3 min-h-[46px] rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-bold text-base transition cursor-pointer"
             >
               完成
             </button>
@@ -3663,28 +4791,32 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       )}
 
       {/* 電腦版左側極簡導覽 */}
-      <aside className="hidden md:flex md:w-60 lg:w-64 h-full border-r border-zinc-800/80 bg-zinc-900/40 p-4 flex-col justify-between shrink-0">
-        <div className="space-y-6">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xl font-bold tracking-tight text-white">Hydrogen</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={handleLogout}
-                title="點擊切換帳號或登出"
-                className="px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-xs text-zinc-200 flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span className={`w-2 h-2 rounded-full ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
-                <span className="max-w-[56px] truncate font-medium">{authSession.username}</span>
-                <span className="text-[10px] text-amber-400">切換</span>
-              </button>
+      <aside className="hidden md:flex md:w-60 lg:w-64 h-full border-r border-zinc-800/80 bg-zinc-900/40 p-4 flex-col shrink-0 overflow-y-auto">
+        <div className="space-y-5">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-lg font-bold tracking-tight text-white truncate">Freedom English</span>
               <button
                 onClick={() => setShowSettingsModal(true)}
-                className="p-1.5 rounded-lg bg-zinc-800/80 border border-zinc-700 text-zinc-300 hover:text-amber-300"
+                aria-label="設定"
+                className="p-2 min-h-[38px] min-w-[38px] rounded-xl bg-zinc-800/80 border border-zinc-700 text-zinc-300 hover:text-amber-300 hover:border-amber-400/40 flex items-center justify-center transition cursor-pointer shrink-0"
                 title="AI 與語音設定"
               >
                 <Settings className="w-4 h-4" />
               </button>
             </div>
+
+            <button
+              onClick={handleLogout}
+              title="點擊切換帳號或登出"
+              className="w-full px-3 py-2 min-h-[38px] rounded-xl bg-zinc-900/90 border border-zinc-800 hover:border-amber-400/60 text-[13px] text-zinc-200 flex items-center justify-between gap-2 transition cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
+                <span className="truncate font-medium">{authSession.username}</span>
+              </span>
+              <span className="text-xs text-amber-300 shrink-0 font-medium">切換帳號</span>
+            </button>
           </div>
 
           <nav className="space-y-1.5">
@@ -3700,13 +4832,13 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id as TabType)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                  className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-[15px] font-medium transition cursor-pointer ${
                     active
                       ? 'bg-amber-400/15 text-amber-300'
                       : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
+                  <Icon className="w-4 h-4 shrink-0" />
                   {item.label}
                 </button>
               );
@@ -3717,7 +4849,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             <div className="flex items-center justify-between gap-1">
               <button
                 onClick={() => setQueuePanelOpen((o) => !o)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition text-left"
+                className="flex items-center gap-1.5 text-sm font-semibold text-emerald-300 hover:text-emerald-200 transition text-left cursor-pointer"
               >
                 <span>{queuePanelOpen ? '▾' : '▸'}</span>
                 <span>待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})</span>
@@ -3731,10 +4863,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   });
                 }}
                 title="播完本篇後自動跳下一篇繼續播放"
-                className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap cursor-pointer ${
                   autoNextArticle
                     ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                    : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {autoNextArticle ? '🔁 連播：開' : '🔁 連播：關'}
@@ -3742,10 +4874,10 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             </div>
 
             {queuePanelOpen && (
-              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
                 {queueIds.filter((id) => articles.some((a) => a.id === id)).length === 0 ? (
-                  <p className="text-[11px] text-zinc-500 leading-relaxed">
-                    尚未加入文章，可至「文章書庫」點選 <span className="text-zinc-300">+ 待播</span> 排隊。
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    尚未加入文章，可至「文章書庫」卡片右上「⋯」點選加入待播。
                   </p>
                 ) : (
                   queueIds
@@ -3756,7 +4888,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       return (
                         <div
                           key={qArt.id}
-                          className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition cursor-pointer ${
+                          className={`group flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl text-[13px] transition cursor-pointer ${
                             isCur
                               ? 'bg-amber-400/15 border border-amber-400/30 text-amber-200'
                               : 'bg-zinc-950/60 hover:bg-zinc-800/80 text-zinc-300 border border-transparent'
@@ -3777,7 +4909,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                               toggleQueueArticle(qArt.id);
                             }}
                             title="移出待播"
-                            className="text-zinc-500 hover:text-rose-400 px-1 shrink-0"
+                            className="text-zinc-400 hover:text-rose-400 px-1 shrink-0 cursor-pointer"
                           >
                             ✕
                           </button>
@@ -3789,16 +4921,6 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
             )}
           </div>
         </div>
-
-        <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-1.5 text-[11px] text-zinc-400">
-          <div className="flex items-center gap-1.5 text-zinc-300 font-medium">
-            <Keyboard className="w-3.5 h-3.5 text-amber-300" />
-            鍵盤快捷鍵
-          </div>
-          <div className="flex justify-between"><span>播放 / 暫停</span><kbd className="text-zinc-300">Space</kbd></div>
-          <div className="flex justify-between"><span>智慧上一句</span><kbd className="text-zinc-300">←</kbd></div>
-          <div className="flex justify-between"><span>靈感捕手標記</span><kbd className="text-zinc-300">B</kbd></div>
-        </div>
       </aside>
 
       {/* 中央主工作區 */}
@@ -3806,190 +4928,217 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         className={`flex-1 flex flex-col h-full min-w-0 overflow-hidden md:pb-0 ${
           activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)
             ? 'pb-0'
-            : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'
+            : 'pb-[calc(4.25rem+env(safe-area-inset-bottom))]'
         }`}
       >
         {!(activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)) && (
-        <header className="px-5 py-3 border-b border-zinc-900 flex flex-col gap-2.5 shrink-0 bg-zinc-950 z-10">
-          <div className="flex items-center justify-between gap-2">
-            <div className="md:hidden flex items-center gap-2">
-              <span className="text-lg font-bold text-white">Hydrogen</span>
-              <button
-                onClick={handleLogout}
-                title="點擊切換帳號或登出"
-                className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-[11px] text-zinc-200 flex items-center gap-1 shrink-0 whitespace-nowrap"
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${authSession.isGuest ? 'bg-zinc-500' : 'bg-emerald-400'}`} />
-                <span className="max-w-[60px] truncate">{authSession.username}</span>
-                <span className="text-amber-400">切換</span>
-              </button>
-              {!(activeTab === 'practice' && practiceType === 'listening') && (
-              <button
-                onClick={() => {
-                  if (!isPlaying) primeAudioContextSync();
-                  setPocketMode(true);
-                  if (!isPlaying) setIsPlaying(true);
-                  showToast('🌙 已進入口袋省電防誤觸模式（雙擊螢幕退出）');
-                }}
-                title="純黑省電＋螢幕不休眠＋防誤觸"
-                className="md:hidden px-3.5 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-1.5 transition shrink-0"
-              >
-                🌙 口袋
-              </button>
-              )}
-            </div>
-            <div className="hidden md:flex items-center gap-2 min-w-0">
-              <span className="text-sm font-medium text-white truncate">{currentArticle.title}</span>
-              <span className={`text-[11px] px-2 py-0.5 rounded-full border font-medium shrink-0 ${difficultyBadgeClass(normalizeDifficultyBadge(currentArticle.level, currentArticle.sentences))}`}>
-                {normalizeDifficultyBadge(currentArticle.level, currentArticle.sentences)}
-              </span>
-              <span className="text-xs text-zinc-500 shrink-0">
-                ({currentIndex + 1} / {currentArticle.sentences.length} 句)
-              </span>
-              {currentArticle.sourceUrl && (
-                <a
-                  href={currentArticle.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] px-2.5 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-amber-300/90 hover:text-amber-200 hover:border-amber-400/40 shrink-0 transition"
-                  title={currentArticle.sourceUrl}
+          <header
+            className={`px-4 sm:px-5 py-3 border-b border-zinc-900 flex items-center justify-between gap-3 shrink-0 bg-zinc-950 z-30 ${
+              activeTab === 'player' ? '' : 'md:hidden'
+            }`}
+          >
+            {activeTab === 'player' ? (
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="text-sm sm:text-base font-semibold text-white truncate">{currentArticle.title}</span>
+                <span
+                  className={`hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full border font-medium shrink-0 ${difficultyBadgeClass(normalizeDifficultyBadge(currentArticle.level, currentArticle.sentences))}`}
                 >
-                  🔗 {formatHostname(currentArticle.sourceUrl)} ↗
-                </a>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {activeTab !== 'practice' && (
-                <button
-                  onClick={() => setShowFeedModal(true)}
-                  className="px-3 py-1.5 rounded-full text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-300 flex items-center gap-1.5 transition"
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  抓外媒文章
-                </button>
-              )}
+                  {normalizeDifficultyBadge(currentArticle.level, currentArticle.sentences)}
+                </span>
+                <span className="text-xs sm:text-[13px] text-zinc-400 shrink-0 whitespace-nowrap">
+                  {currentIndex + 1}/{currentArticle.sentences.length}
+                </span>
+                {loopMode !== 'off' && (
+                  <button
+                    type="button"
+                    onClick={() => setLoopMode('off')}
+                    className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border shrink-0 cursor-pointer ${
+                      loopMode === 'single'
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                        : 'bg-amber-400/15 border-amber-400/40 text-amber-300'
+                    }`}
+                    title="點此取消循環"
+                  >
+                    {loopMode === 'single' ? <Repeat1 className="w-3 h-3" /> : <Repeat className="w-3 h-3" />}
+                    {getLoopModeInfo(loopMode).full}
+                  </button>
+                )}
+                {sleepTimerMode !== 'off' && (
+                  <button
+                    type="button"
+                    onClick={() => configureSleepTimer('off')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border bg-sky-500/15 border-sky-400/40 text-sky-300 shrink-0 cursor-pointer"
+                    title="點此取消睡眠定時"
+                  >
+                    <Timer className="w-3 h-3" />
+                    <span>
+                      {sleepTimerMode === 'end_of_article'
+                        ? '播完暫停'
+                        : formatCountdownSeconds(sleepTimerRemainingSec ?? 0)}
+                    </span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="text-lg font-bold tracking-tight text-white truncate">Freedom English</span>
+              </div>
+            )}
+
+            <div className="relative flex items-center gap-2 shrink-0">
               {activeTab === 'player' && (
-                <button
-                  onClick={() => setShowShadowingBar((s) => !s)}
-                  className={`px-2.5 py-1.5 rounded-full text-xs border flex items-center gap-1 transition ${
-                    showShadowingBar
-                      ? 'bg-amber-400/20 border-amber-400/40 text-amber-300'
-                      : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">跟讀評分</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowPlayerMoreMenu((v) => !v)}
+                    aria-expanded={showPlayerMoreMenu}
+                    aria-label="更多播放器功能"
+                    className={`px-3 py-1.5 min-h-[38px] rounded-full border text-sm font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                      showPlayerMoreMenu || showShadowingBar || sleepTimerMode !== 'off'
+                        ? 'bg-amber-400/20 border-amber-400/40 text-amber-200'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <MoreHorizontal className="w-4 h-4" />
+                    <span className="hidden sm:inline text-[13px]">更多</span>
+                  </button>
+
+                  {showPlayerMoreMenu && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setShowPlayerMoreMenu(false)}
+                        aria-hidden="true"
+                      />
+                      <div className="absolute right-0 top-full mt-2 w-64 bg-zinc-900 border border-zinc-700 rounded-2xl p-2 shadow-2xl z-30 space-y-1 text-sm">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPlayerMoreMenu(false);
+                            toggleStarArticle(currentArticle.id);
+                          }}
+                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Star className={`w-4 h-4 ${currentArticle.isStarred ? 'fill-amber-300 text-amber-300' : 'text-zinc-400'}`} />
+                          <span>{currentArticle.isStarred ? '已收藏（點此取消）' : '收藏這篇文章'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPlayerMoreMenu(false);
+                            const resetSentences = currentArticle.sentences.map((s) => ({
+                              ...s,
+                              zh: '⏳ 正在重新排隊翻譯...',
+                            }));
+                            setArticles((prev) =>
+                              prev.map((a) => (a.id === currentArticle.id ? { ...a, sentences: resetSentences } : a))
+                            );
+                            streamTranslateArticle(currentArticle.id, resetSentences);
+                          }}
+                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-zinc-800 text-amber-200 flex items-center gap-2 cursor-pointer"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                          <span>重新翻譯文章</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPlayerMoreMenu(false);
+                            setShowShadowingBar((s) => !s);
+                          }}
+                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Mic className={`w-4 h-4 ${showShadowingBar ? 'text-amber-300' : 'text-zinc-400'}`} />
+                          <span>{showShadowingBar ? '關閉跟讀發音評分' : '開啟跟讀發音評分'}</span>
+                        </button>
+                        {currentArticle.sourceUrl && (
+                          <a
+                            href={currentArticle.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => setShowPlayerMoreMenu(false)}
+                            className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-zinc-800 text-amber-300 flex items-center gap-2"
+                          >
+                            <Globe className="w-4 h-4 shrink-0" />
+                            <span className="truncate">原文（{formatHostname(currentArticle.sourceUrl)}）</span>
+                          </a>
+                        )}
+
+                        <div className="pt-2 mt-1 border-t border-zinc-800 px-2 pb-1 space-y-2">
+                          <div className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
+                            <Timer className="w-3.5 h-3.5 text-amber-300" />
+                            <span>睡眠／通勤定時暫停</span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                { id: 'off', label: '關閉' },
+                                { id: '15m', label: '15分' },
+                                { id: '30m', label: '30分' },
+                                { id: 'end_of_article', label: '播完' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  configureSleepTimer(opt.id);
+                                  setShowPlayerMoreMenu(false);
+                                }}
+                                className={`py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                                  sleepTimerMode === opt.id
+                                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                                    : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {!desktopNotesOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setDesktopNotesOpen(true)}
+                      className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-full border text-[13px] font-medium bg-amber-400/15 border-amber-400/40 text-amber-200 hover:bg-amber-400/25 transition cursor-pointer"
+                    >
+                      <PanelRightOpen className="w-4 h-4" />
+                      <span>展開筆記</span>
+                    </button>
+                  )}
+                </>
               )}
+
               <button
+                type="button"
                 onClick={() => setShowSettingsModal(true)}
-                className="md:hidden p-1.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400"
+                aria-label="設定"
+                className="md:hidden p-2 min-h-[38px] min-w-[38px] rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-amber-300 flex items-center justify-center cursor-pointer"
               >
                 <Settings className="w-4 h-4" />
               </button>
-
-              {activeTab !== 'practice' && (
-                <button
-                  onClick={() => setShowImportModal(true)}
-                  className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3 py-1.5 rounded-full flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  貼上文章
-                </button>
-              )}
             </div>
-          </div>
-
-          {activeTab === 'player' && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={cycleSubtitleMode}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-zinc-900 border border-zinc-800 text-zinc-200 hover:border-amber-400/40"
-              >
-                {subtitleLabel}
-              </button>
-              <button
-                onClick={cycleAudioMode}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-zinc-900 border border-zinc-800 text-zinc-200 hover:border-amber-400/40"
-              >
-                {audioLabel}
-              </button>
-              <button
-                onClick={cycleSpeechRate}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-zinc-900 border border-zinc-800 text-amber-200/90 hover:border-amber-400/40"
-              >
-                語速 {speechRate.toFixed(2)}x
-              </button>
-              <button
-                onClick={() => toggleStarArticle(currentArticle.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  currentArticle.isStarred
-                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-300'
-                    : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                }`}
-              >
-                <Star className="w-3 h-3 fill-current" />
-                {currentArticle.isStarred ? '已收藏' : '收藏'}
-              </button>
-              <button
-                onClick={() => {
-                  const resetSentences = currentArticle.sentences.map((s) => ({
-                    ...s,
-                    zh: '⏳ 正在重新排隊翻譯...',
-                  }));
-                  setArticles((prev) =>
-                    prev.map((a) => (a.id === currentArticle.id ? { ...a, sentences: resetSentences } : a))
-                  );
-                  streamTranslateArticle(currentArticle.id, resetSentences);
-                }}
-                className="px-3 py-1 rounded-full text-xs font-medium bg-zinc-900 border border-zinc-800 text-amber-300/90 hover:border-amber-400/40 flex items-center gap-1"
-              >
-                <RefreshCw className="w-3 h-3" /> 重新翻譯
-              </button>
-
-              {isLooping && (
-                <button
-                  onClick={() => setIsLooping(false)}
-                  className="px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center gap-1"
-                >
-                  <Repeat className="w-3 h-3" /> 單句循環中（點此解除）
-                </button>
-              )}
-            </div>
-          )}
-        </header>
+          </header>
         )}
 
         {/* 視圖 1：精讀播放器 */}
         {activeTab === 'player' && (
           <div className="flex-1 flex flex-col min-h-0 max-w-2xl w-full mx-auto">
-            <div className="md:hidden px-5 pt-2 flex items-center justify-between gap-2 text-xs text-zinc-500 shrink-0">
-              <span className="truncate">
-                {currentArticle.title} ({currentIndex + 1}/{currentArticle.sentences.length})
-              </span>
-              {currentArticle.sourceUrl && (
-                <a
-                  href={currentArticle.sourceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] text-amber-300 shrink-0 underline"
-                >
-                  🔗 原文 ↗
-                </a>
-              )}
-            </div>
-
             {renderLyricsArea()}
 
             {showShadowingBar && (
-              <div className="mx-5 mb-2 bg-zinc-900 border border-zinc-800 rounded-2xl p-3 space-y-2 shrink-0">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-amber-300 flex items-center gap-1.5">
+              <div className="mx-4 sm:mx-5 mb-2 bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-amber-300 flex items-center gap-1.5">
                     <Award className="w-4 h-4" /> 跟讀發音評分 (Shadowing)
                   </span>
                   <button
                     onClick={startShadowing}
-                    className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 ${
+                    className={`px-3.5 py-1.5 min-h-[36px] rounded-full text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${
                       isShadowing
                         ? 'bg-red-500 text-white animate-pulse'
                         : 'bg-amber-300 text-zinc-950'
@@ -4000,15 +5149,15 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                   </button>
                 </div>
                 {shadowingResult && (
-                  <div className="bg-zinc-950 rounded-xl p-2.5 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-zinc-400">辨識：{shadowingResult.spoken}</span>
-                      <span className="text-emerald-400 font-bold text-sm">
+                  <div className="bg-zinc-950 rounded-xl p-3 text-sm space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-300">辨識：{shadowingResult.spoken}</span>
+                      <span className="text-emerald-400 font-bold text-base shrink-0">
                         {shadowingResult.score} 分
                       </span>
                     </div>
                     {shadowingResult.missedWords.length > 0 && (
-                      <p className="text-amber-300/90">
+                      <p className="text-[13px] text-amber-300/90">
                         可加強發音：{shadowingResult.missedWords.join(', ')}
                       </p>
                     )}
@@ -4017,116 +5166,393 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               </div>
             )}
 
-            <div className="px-5 py-3.5 bg-zinc-950 border-t border-zinc-900 flex items-center justify-between gap-3 select-none shrink-0">
-              <button
-                onPointerDown={handlePrevPointerDown}
-                onPointerUp={handlePrevPointerUp}
-                onPointerLeave={() => {
-                  if (prevBtnTimerRef.current) clearTimeout(prevBtnTimerRef.current);
-                }}
-                className={`flex-1 py-3 rounded-full border text-sm font-medium flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                  isLooping
-                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-200'
-                }`}
-              >
-                <SkipBack className="w-4 h-4" />
-                {isLooping ? '循環中' : '上一句'}
-              </button>
+            {(() => {
+              const loopInfo = getLoopModeInfo(loopMode);
+              return (
+                <div className="relative px-3 sm:px-5 pt-2.5 pb-3 bg-zinc-950/95 border-t border-zinc-900 space-y-2.5 select-none shrink-0 z-20">
+                  {showRatePopover && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setShowRatePopover(false)}
+                        aria-hidden="true"
+                      />
+                      <div
+                        role="dialog"
+                        aria-label="獨立中英文語速設定"
+                        className="absolute bottom-full left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md mb-2 bg-zinc-900 border border-zinc-700/80 rounded-2xl p-4 shadow-2xl z-30 space-y-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-bold text-white">獨立語速設定</h3>
+                            <p className="text-xs text-zinc-400">分別調整英文與中文的朗讀速度</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowRatePopover(false)}
+                            className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                          >
+                            完成
+                          </button>
+                        </div>
 
-              <button
-                onClick={() => {
-                  if (!isPlaying) primeAudioContextSync();
-                  setIsPlaying(!isPlaying);
-                }}
-                className="flex-[1.3] py-3.5 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-base font-bold flex items-center justify-center gap-2 shadow-lg active:scale-95 transition"
-              >
-                {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current" />}
-                {isPlaying ? '暫停' : '播放'}
-              </button>
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[13px]">
+                            <span className="font-medium text-amber-200">英文語速</span>
+                            <span className="font-semibold text-white">{formatRateCompact(speechRateEn)}</span>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {EN_SPEECH_RATE_PRESETS.map((rate) => {
+                              const active = speechRateEn === rate;
+                              return (
+                                <button
+                                  key={rate}
+                                  type="button"
+                                  onClick={() => updateSpeechRateEn(rate)}
+                                  className={`py-2 min-h-[40px] rounded-xl text-[13px] font-semibold border transition cursor-pointer ${
+                                    active
+                                      ? 'bg-amber-300 text-zinc-950 border-amber-300'
+                                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-amber-400/50 hover:text-white'
+                                  }`}
+                                >
+                                  {formatRateCompact(rate)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
 
-              <button
-                onClick={() => toggleCapture(currentSentence.id)}
-                className={`flex-1 py-3 rounded-full text-sm font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition ${
-                  capturedIds.includes(currentSentence.id)
-                    ? 'bg-amber-300 text-zinc-950'
-                    : 'bg-amber-400/20 text-amber-300 border border-amber-400/30'
-                }`}
-              >
-                <Lightbulb className="w-4 h-4" />
-                靈感捕手
-              </button>
-            </div>
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[13px]">
+                            <span className="font-medium text-sky-200">中文語速</span>
+                            <span className="font-semibold text-white">{formatRateCompact(speechRateZh)}</span>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {ZH_SPEECH_RATE_PRESETS.map((rate) => {
+                              const active = speechRateZh === rate;
+                              return (
+                                <button
+                                  key={rate}
+                                  type="button"
+                                  onClick={() => updateSpeechRateZh(rate)}
+                                  className={`py-2 min-h-[40px] rounded-xl text-[13px] font-semibold border transition cursor-pointer ${
+                                    active
+                                      ? 'bg-sky-400 text-zinc-950 border-sky-400'
+                                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-sky-400/50 hover:text-white'
+                                  }`}
+                                >
+                                  {formatRateCompact(rate)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* 全篇互動進度條：拖曳或點擊快速跳句 */}
+                  {(() => {
+                    const totalSentences = Math.max(1, currentArticle.sentences.length);
+                    const clampedIdx = Math.min(Math.max(0, currentIndex), totalSentences - 1);
+                    const pct = computeArticleProgressPercent(clampedIdx, totalSentences);
+                    return (
+                      <div className="space-y-1 px-0.5">
+                        <div className="flex items-center justify-between text-xs text-zinc-400">
+                          <span>
+                            第 {clampedIdx + 1} / {totalSentences} 句
+                          </span>
+                          <span className="font-medium text-amber-300/90">{pct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="文章閱讀進度"
+                          min={0}
+                          max={Math.max(0, totalSentences - 1)}
+                          step={1}
+                          value={clampedIdx}
+                          onChange={(e) => {
+                            const targetIdx = Number(e.target.value);
+                            if (!Number.isFinite(targetIdx)) return;
+                            primeActiveAudioChannels(isPlaying);
+                            setLoopMode((m) => (m === 'single' ? 'off' : m));
+                            setShadowingResult(null);
+                            setCurrentIndex(Math.min(Math.max(0, targetIdx), totalSentences - 1));
+                          }}
+                          className="w-full h-1.5 accent-amber-300 cursor-pointer"
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {/* 播放器上方單排：字幕 · 播音 · 語速 */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={cycleSubtitleMode}
+                        className="px-3 py-1.5 min-h-[38px] rounded-full text-[13px] font-medium bg-zinc-900 border border-zinc-800 text-zinc-200 hover:border-amber-400/40 transition cursor-pointer whitespace-nowrap"
+                      >
+                        {subtitleLabel}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cycleAudioMode}
+                        className="px-3 py-1.5 min-h-[38px] rounded-full text-[13px] font-medium bg-zinc-900 border border-zinc-800 text-zinc-200 hover:border-amber-400/40 transition cursor-pointer whitespace-nowrap"
+                      >
+                        {audioLabel}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowRatePopover((v) => !v)}
+                      aria-expanded={showRatePopover}
+                      aria-label="設定中英文語速"
+                      className={`px-3 py-1.5 min-h-[38px] rounded-full text-[13px] font-medium border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        showRatePopover
+                          ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
+                          : 'bg-zinc-900 border-zinc-800 text-amber-200/90 hover:border-amber-400/40'
+                      }`}
+                    >
+                      {audioMode === 'en_only'
+                        ? `語速 英 ${formatRateCompact(speechRateEn)}`
+                        : `語速 英 ${formatRateCompact(speechRateEn)} · 中 ${formatRateCompact(speechRateZh)}`}
+                    </button>
+                  </div>
+
+                  {/* 標準五鍵底部播放列：從頭 · 上一句 · 播放/暫停 · 下一句 · 循環 */}
+                  <div className="flex items-center justify-between gap-1.5 sm:gap-2.5">
+                    <button
+                      type="button"
+                      onClick={restartArticlePlayback}
+                      aria-label="從頭播放"
+                      title="從第一句從頭播放"
+                      className="flex-1 min-h-[48px] py-2 px-1.5 sm:px-3 rounded-2xl sm:rounded-full border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 active:scale-95 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 shrink-0" />
+                      <span className="text-xs sm:text-sm font-medium whitespace-nowrap">從頭</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={triggerSmartPrev}
+                      aria-label="上一句"
+                      title="上一句"
+                      className="flex-1 min-h-[48px] py-2 px-1.5 sm:px-3 rounded-2xl sm:rounded-full border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 active:scale-95 transition cursor-pointer"
+                    >
+                      <SkipBack className="w-4 h-4 shrink-0" />
+                      <span className="text-xs sm:text-sm font-medium whitespace-nowrap">上一句</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isPlaying) primeActiveAudioChannels(true);
+                        setIsPlaying(!isPlaying);
+                      }}
+                      className="flex-[1.35] sm:flex-[1.5] min-h-[50px] py-2.5 px-3 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-[15px] sm:text-base font-bold flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition cursor-pointer whitespace-nowrap"
+                    >
+                      {isPlaying ? <Pause className="w-5 h-5 fill-current shrink-0" /> : <Play className="w-5 h-5 fill-current shrink-0" />}
+                      <span>{isPlaying ? '暫停' : '播放'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={triggerNextSentence}
+                      aria-label="下一句"
+                      title="下一句"
+                      className="flex-1 min-h-[48px] py-2 px-1.5 sm:px-3 rounded-2xl sm:rounded-full border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 active:scale-95 transition cursor-pointer"
+                    >
+                      <SkipForward className="w-4 h-4 shrink-0" />
+                      <span className="text-xs sm:text-sm font-medium whitespace-nowrap">下一句</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCycleLoopMode}
+                      aria-label="切換循環模式"
+                      title={loopInfo.full}
+                      className={`flex-1 min-h-[48px] py-2 px-1.5 sm:px-3 rounded-2xl sm:rounded-full border flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 active:scale-95 transition cursor-pointer ${
+                        loopMode === 'single'
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                          : loopMode === 'article'
+                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                            : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                      }`}
+                    >
+                      {loopMode === 'single' ? (
+                        <Repeat1 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Repeat className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="hidden sm:inline text-sm font-medium whitespace-nowrap">
+                        {loopMode === 'off' ? '循環' : loopInfo.full}
+                      </span>
+                      <span className="sm:hidden text-xs font-medium whitespace-nowrap">{loopInfo.short}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
-        {/* 視圖 2：獨立文章書庫分頁（支援難度與興趣主題雙軸篩選） */}
+        {/* 視圖 2：獨立文章書庫分頁（新增文章與雙軸篩選） */}
         {activeTab === 'library' && (
-          <div className="flex-1 overflow-y-auto p-6 max-w-3xl w-full mx-auto space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 max-w-3xl w-full mx-auto space-y-4">
+            {/* 書庫頂部新增文章操作列 */}
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
+              <div>
+                <h2 className="text-xl font-bold text-white">文章書庫</h2>
+                <p className="text-sm text-zinc-400 mt-0.5">點擊卡片立即開始精讀與雙語跟聽</p>
+              </div>
+              <div className="w-full sm:w-auto flex items-center gap-2 sm:shrink-0">
+                <button
+                  type="button"
+                  onClick={openFeedModal}
+                  className="flex-1 sm:flex-initial justify-center px-5 py-3 min-h-[48px] rounded-full text-[15px] font-bold bg-amber-300 hover:bg-amber-200 text-zinc-950 shadow-[0_0_24px_rgba(252,211,77,0.22)] inline-flex items-center gap-2 transition cursor-pointer"
+                >
+                  <Globe className="w-[18px] h-[18px] shrink-0" />
+                  抓外媒文章
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(true)}
+                  className="shrink-0 px-3.5 py-2.5 min-h-[42px] rounded-full text-sm font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  貼上文章
+                </button>
+              </div>
+            </div>
+
             {/* 輕量「繼續閱讀」快捷條：一鍵回到目前載入文章與上次句子 */}
             {articles.some((a) => a.id === currentArticleId) && currentArticle && (
-              <div className="bg-zinc-900/90 border border-amber-400/30 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="bg-zinc-900/90 border border-amber-400/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[11px] text-amber-300/90 font-medium">
+                  <div className="text-[13px] text-amber-300/90 font-medium">
                     繼續閱讀 · 第 {Math.min(currentIndex + 1, Math.max(1, currentArticle.sentences.length))} /{' '}
                     {currentArticle.sentences.length} 句
                   </div>
-                  <div className="text-xs sm:text-sm font-semibold text-white truncate">
+                  <div className="text-sm sm:text-base font-semibold text-white truncate mt-0.5">
                     {currentArticle.title}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setActiveTab('player')}
-                  className="shrink-0 px-3.5 py-1.5 rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1 transition cursor-pointer"
+                  className="shrink-0 px-4 py-2 min-h-[40px] rounded-full bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold text-sm inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
-                  <Play className="w-3 h-3 fill-current" />
+                  <Play className="w-3.5 h-3.5 fill-current" />
                   繼續閱讀
                 </button>
               </div>
             )}
 
+            {/* 今日待複習與書庫關鍵字搜尋 */}
+            {(dailyDue.totalDue > 0 || dailyDue.spellingFresh > 0 || dailyDue.listeningFresh > 0) && (
+              <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                <div className="text-sm text-zinc-300 flex items-center gap-2 flex-wrap">
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 font-semibold">
+                    今日複習
+                  </span>
+                  <span>
+                    {dailyDue.totalDue > 0
+                      ? `到期：拼字 ${dailyDue.spellingDue} 字 · 聽力 ${dailyDue.listeningDue} 字`
+                      : `尚無到期字 · 待測新收藏：拼字 ${dailyDue.spellingFresh} · 聽力 ${dailyDue.listeningFresh}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('practice')}
+                  className="text-xs sm:text-[13px] font-semibold text-amber-300 hover:text-amber-200 transition cursor-pointer whitespace-nowrap"
+                >
+                  前往單字練習 →
+                </button>
+              </div>
+            )}
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                aria-label="搜尋文章"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+                placeholder="搜尋文章標題、英文名稱或關鍵字..."
+                className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400/60 rounded-2xl pl-10 pr-10 py-2.5 min-h-[44px] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              />
+              {librarySearch && (
+                <button
+                  type="button"
+                  onClick={() => setLibrarySearch('')}
+                  aria-label="清除文章搜尋"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
-              <div className="flex flex-wrap items-center gap-3 sm:gap-5 w-full">
+              <div className="flex flex-wrap items-center gap-4 sm:gap-5 w-full">
                 <button
                   onClick={() => setLibraryFilter('all')}
-                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition ${
+                  className={`text-[15px] font-semibold pb-3 -mb-3.5 border-b-2 transition cursor-pointer ${
                     libraryFilter === 'all'
                       ? 'border-amber-300 text-amber-300'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  全部文章 ({articles.length})
+                  全部 ({articles.length})
                 </button>
                 <button
                   onClick={() => setLibraryFilter('starred')}
-                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition ${
+                  className={`text-[15px] font-semibold pb-3 -mb-3.5 border-b-2 transition cursor-pointer ${
                     libraryFilter === 'starred'
                       ? 'border-amber-300 text-amber-300'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  已收藏 (⭐ {articles.filter((a) => a.isStarred).length})
+                  已收藏 ({articles.filter((a) => a.isStarred).length})
                 </button>
                 <button
                   onClick={() => setLibraryFilter('queue')}
-                  className={`text-sm font-semibold pb-3 -mb-3.5 border-b-2 transition whitespace-nowrap ${
+                  className={`text-[15px] font-semibold pb-3 -mb-3.5 border-b-2 transition whitespace-nowrap cursor-pointer ${
                     libraryFilter === 'queue'
                       ? 'border-emerald-400 text-emerald-300'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-300'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   待播清單 ({queueIds.filter((id) => articles.some((a) => a.id === id)).length})
                 </button>
-                <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLibraryFilters((v) => !v)}
+                  aria-expanded={showLibraryFilters}
+                  className={`ml-auto px-3 py-1.5 min-h-[38px] rounded-full text-[13px] font-medium border flex items-center gap-1.5 transition cursor-pointer ${
+                    showLibraryFilters || levelFilter !== 'all' || topicFilter !== 'all' || autoNextArticle
+                      ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
+                      : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>篩選・排序</span>
+                </button>
+              </div>
+            </div>
+
+            {showLibraryFilters && (
+              <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 space-y-3 text-[13px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-zinc-400 font-medium w-14 shrink-0">排列：</span>
                   <button
                     onClick={() => {
                       setLibrarySortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'));
                     }}
-                    title="切換文章排列順序"
-                    className="px-2.5 py-1 rounded-full text-xs font-medium border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-400/40 flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
+                    className="px-3 py-1.5 min-h-[36px] rounded-full font-medium border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-400/40 flex items-center gap-1.5 transition cursor-pointer"
                   >
-                    <ArrowUpDown className="w-3 h-3 text-amber-300" />
+                    <ArrowUpDown className="w-3.5 h-3.5 text-amber-300" />
                     {librarySortOrder === 'newest' ? '最新優先' : '最舊優先'}
                   </button>
                   <button
@@ -4137,7 +5563,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                         return next;
                       });
                     }}
-                    className={`px-3 py-1 rounded-full text-xs font-medium border transition whitespace-nowrap ${
+                    className={`px-3 py-1.5 min-h-[36px] rounded-full font-medium border transition cursor-pointer ${
                       autoNextArticle
                         ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
                         : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
@@ -4146,169 +5572,195 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     {autoNextArticle ? '🔁 自動連播：開' : '🔁 自動連播：關'}
                   </button>
                 </div>
-              </div>
-            </div>
 
-            {/* 難度與主題雙軸獨立兩行過濾 */}
-            <div className="space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-zinc-400 font-medium w-11 shrink-0">難度：</span>
-                {(['all', 'Easy', 'Med', 'Hard'] as const).map((lv) => (
-                <button
-                  key={lv}
-                  onClick={() => setLevelFilter(lv)}
-                  className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
-                    levelFilter === lv
-                      ? 'bg-amber-300 text-zinc-950 border-amber-300 font-semibold'
-                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                  }`}
-                >
-                  {lv === 'all' ? '全部難度' : lv}
-                </button>
-              ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-zinc-400 font-medium w-14 shrink-0">難度：</span>
+                  {(['all', 'Easy', 'Med', 'Hard'] as const).map((lv) => (
+                    <button
+                      key={lv}
+                      onClick={() => setLevelFilter(lv)}
+                      className={`px-3 py-1.5 min-h-[36px] rounded-full border transition cursor-pointer ${
+                        levelFilter === lv
+                          ? 'bg-amber-300 text-zinc-950 border-amber-300 font-semibold'
+                          : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:text-white'
+                      }`}
+                    >
+                      {lv === 'all' ? '全部難度' : lv}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-zinc-400 font-medium w-14 shrink-0">主題：</span>
+                  <button
+                    onClick={() => setTopicFilter('all')}
+                    className={`px-3 py-1.5 min-h-[36px] rounded-full border transition cursor-pointer ${
+                      topicFilter === 'all'
+                        ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                        : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    全部主題
+                  </button>
+                  {displayedLibraryTopics.map((tp) => (
+                    <button
+                      key={tp}
+                      onClick={() => setTopicFilter(tp)}
+                      className={`px-3 py-1.5 min-h-[36px] rounded-full border transition cursor-pointer ${
+                        topicFilter === tp
+                          ? 'bg-amber-400/20 text-amber-200 border-amber-400/50 font-semibold'
+                          : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:text-white'
+                      }`}
+                    >
+                      {tp}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-zinc-400 font-medium w-11 shrink-0">主題：</span>
-                <button
-                onClick={() => setTopicFilter('all')}
-                className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
-                  topicFilter === 'all'
-                    ? 'bg-amber-400/20 text-amber-300 border-amber-400/50 font-semibold'
-                    : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                }`}
-              >
-                全部主題
-              </button>
-              {TOPIC_LIST.map((tp) => (
-                <button
-                  key={tp}
-                  onClick={() => setTopicFilter(tp)}
-                  className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
-                    topicFilter === tp
-                      ? 'bg-amber-400/20 text-amber-300 border-amber-400/50 font-semibold'
-                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                  }`}
-                >
-                  {tp}
-                </button>
-              ))}
-              </div>
-            </div>
+            )}
 
             {filteredArticles.length === 0 ? (
-              <div className="text-center py-16 text-zinc-500 text-sm space-y-2">
-                <p>目前沒有符合篩選條件的文章</p>
+              <div className="text-center py-16 text-zinc-400 text-base space-y-2.5">
+                <p>目前沒有符合搜尋或篩選條件的文章</p>
                 <button
                   onClick={() => {
                     setLibraryFilter('all');
                     setLevelFilter('all');
                     setTopicFilter('all');
+                    setLibrarySearch('');
                   }}
-                  className="text-xs text-amber-300 underline cursor-pointer"
+                  className="text-sm text-amber-300 underline cursor-pointer"
                 >
-                  重設所有篩選條件
+                  重設搜尋與篩選條件
                 </button>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 {filteredArticles.map((article) => {
                   const isCurrent = article.id === currentArticleId;
                   const isEditing = editingArticleId === article.id;
+                  const isMenuOpen = openArticleMenuId === article.id;
+                  const isQueued = queueIds.includes(article.id);
                   const artLevel = normalizeDifficultyBadge(article.level, article.sentences || []);
                   const artTopic = inferTopicFromArticle(article);
                   const remainingDays = getRemainingDays(article);
-                  const pubLabel = article.publishedAt
-                    ? new Date(article.publishedAt).toLocaleDateString('zh-TW', {
-                        month: '2-digit',
-                        day: '2-digit',
-                      })
-                    : null;
 
                   return (
                     <div
                       key={article.id}
                       onClick={() => {
                         if (isEditing) return;
+                        setOpenArticleMenuId(null);
                         setCurrentArticleId(article.id);
                         setCurrentIndex(0);
-                        setIsLooping(false);
+                        setLoopMode((m) => (m === 'single' ? 'off' : m));
                         setActiveTab('player');
                       }}
-                      className={`group bg-zinc-900/90 hover:bg-zinc-800/80 border rounded-2xl p-4 cursor-pointer transition space-y-2.5 ${
+                      className={`relative group bg-zinc-900/90 hover:bg-zinc-800/80 border rounded-2xl p-4 sm:p-5 cursor-pointer transition space-y-2.5 ${
                         isCurrent ? 'border-amber-400/50' : 'border-zinc-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-zinc-800 text-amber-200/90 font-medium">
+                          <span className="text-[13px] px-2.5 py-0.5 rounded-full bg-zinc-800 text-amber-200/90 font-medium">
                             {artTopic}
                           </span>
-                          <span className={`text-xs px-2.5 py-0.5 rounded-full border font-semibold ${difficultyBadgeClass(artLevel)}`}>
+                          <span className={`text-[13px] px-2.5 py-0.5 rounded-full border font-semibold ${difficultyBadgeClass(artLevel)}`}>
                             {artLevel}
                           </span>
-                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
+                          <span className="text-[13px] text-zinc-400">
                             {article.duration} · {article.sentences.length} 句
                           </span>
-                          {pubLabel && (
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400">
-                              發布 {pubLabel}
-                            </span>
-                          )}
-                          {remainingDays !== null && (
-                            <span
-                              title="未收藏文章超過 7 天會自動清理，點右側收藏即可永久保留"
-                              className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400"
-                            >
-                              未收藏剩 {remainingDays} 天
+                          {isQueued && (
+                            <span className="text-[13px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+                              待播 #{queueIds.indexOf(article.id) + 1}
                             </span>
                           )}
                           {isCurrent && (
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-medium">
+                            <span className="text-[13px] px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-medium">
                               目前載入
                             </span>
                           )}
                         </div>
 
-                        <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-1.5">
+                        <div onClick={(e) => e.stopPropagation()} className="relative flex items-center gap-1.5 shrink-0">
                           <button
-                            onClick={() => startRenameArticle(article)}
-                            className="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white transition"
-                            title="重新命名"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
+                            type="button"
                             onClick={() => toggleStarArticle(article.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+                            aria-label={article.isStarred ? '取消收藏' : '收藏文章'}
+                            className={`px-2.5 py-1.5 min-h-[36px] rounded-xl text-[13px] font-medium flex items-center gap-1 transition whitespace-nowrap cursor-pointer ${
                               article.isStarred
                                 ? 'bg-amber-400/20 text-amber-300 border border-amber-400/30'
-                                : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-amber-200'
+                                : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-amber-200'
                             }`}
                           >
                             <Star className={`w-3.5 h-3.5 ${article.isStarred ? 'fill-current' : ''}`} />
-                            {article.isStarred ? '已收藏' : '收藏'}
-                          </button>
-                          <button
-                            onClick={() => toggleQueueArticle(article.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
-                              queueIds.includes(article.id)
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                                : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-emerald-200'
-                            }`}
-                          >
-                            {queueIds.includes(article.id)
-                              ? `✓ 待播 #${queueIds.indexOf(article.id) + 1}`
-                              : '+ 待播'}
+                            <span className="hidden sm:inline">{article.isStarred ? '已收藏' : '收藏'}</span>
                           </button>
 
                           <button
-                            onClick={() => deleteArticle(article.id)}
-                            className="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-red-500/20 text-zinc-400 hover:text-red-400 transition"
-                            title="刪除文章"
+                            type="button"
+                            onClick={() => setOpenArticleMenuId((cur) => (cur === article.id ? null : article.id))}
+                            aria-label="更多文章操作"
+                            className="p-2 min-h-[36px] min-w-[36px] rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white flex items-center justify-center transition cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <MoreHorizontal className="w-4 h-4" />
                           </button>
+
+                          {isMenuOpen && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-20"
+                                onClick={() => setOpenArticleMenuId(null)}
+                                aria-hidden="true"
+                              />
+                              <div className="absolute right-0 top-full mt-1.5 w-48 bg-zinc-900 border border-zinc-700 rounded-2xl p-1.5 shadow-2xl z-30 space-y-1 text-sm">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenArticleMenuId(null);
+                                    startRenameArticle(article);
+                                  }}
+                                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Pencil className="w-4 h-4 text-zinc-400" />
+                                  重新命名
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenArticleMenuId(null);
+                                    toggleQueueArticle(article.id);
+                                  }}
+                                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <span>{isQueued ? '✓ 移出待播清單' : '+ 加入待播清單'}</span>
+                                </button>
+                                {article.sourceUrl && (
+                                  <a
+                                    href={article.sourceUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={() => setOpenArticleMenuId(null)}
+                                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-zinc-800 text-amber-300 flex items-center gap-2"
+                                  >
+                                    <span>🔗 原文（{formatHostname(article.sourceUrl)}）</span>
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenArticleMenuId(null);
+                                    deleteArticle(article.id);
+                                  }}
+                                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-rose-500/20 text-rose-300 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                  刪除文章
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -4323,42 +5775,36 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                               if (e.key === 'Enter') saveRenameArticle(article.id);
                               if (e.key === 'Escape') setEditingArticleId(null);
                             }}
-                            className="flex-1 bg-zinc-950 border border-amber-400/60 rounded-xl px-3 py-1.5 text-sm text-white focus:outline-none"
+                            className="flex-1 bg-zinc-950 border border-amber-400/60 rounded-xl px-3 py-2 text-base text-white focus:outline-none"
                           />
                           <button
                             onClick={() => saveRenameArticle(article.id)}
-                            className="px-3 py-1.5 rounded-xl bg-amber-300 text-zinc-950 text-xs font-semibold flex items-center gap-1"
+                            className="px-3.5 py-2 rounded-xl bg-amber-300 text-zinc-950 text-sm font-semibold flex items-center gap-1 cursor-pointer"
                           >
-                            <Check className="w-3.5 h-3.5" /> 儲存
+                            <Check className="w-4 h-4" /> 儲存
                           </button>
                           <button
                             onClick={() => setEditingArticleId(null)}
-                            className="px-2.5 py-1.5 rounded-xl bg-zinc-800 text-zinc-400 text-xs"
+                            className="px-3 py-2 rounded-xl bg-zinc-800 text-zinc-300 text-sm cursor-pointer"
                           >
                             取消
                           </button>
                         </div>
                       ) : (
                         <div>
-                          <h3 className="text-base font-semibold text-white leading-snug">{article.title}</h3>
+                          <h3 className="text-lg font-semibold text-white leading-snug">{article.title}</h3>
                           {article.titleEn && article.titleEn !== article.title && (
-                            <p className="text-xs text-zinc-500 mt-0.5">{article.titleEn}</p>
+                            <p className="text-sm text-zinc-400 mt-0.5 line-clamp-1">{article.titleEn}</p>
                           )}
                         </div>
                       )}
 
-                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">{article.summary}</p>
+                      <p className="text-sm text-zinc-300 line-clamp-2 leading-relaxed">{article.summary}</p>
 
-                      {article.sourceUrl && (
-                        <a
-                          href={article.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1 text-[11px] text-amber-300/80 hover:text-amber-300 underline decoration-amber-400/40 truncate max-w-full"
-                        >
-                          🔗 原文出處：{article.sourceUrl}
-                        </a>
+                      {remainingDays !== null && (
+                        <p className="text-xs text-zinc-500">
+                          未收藏剩 {remainingDays} 天後自動清理 · 點選右上方收藏可永久保留
+                        </p>
                       )}
                     </div>
                   );
@@ -4370,84 +5816,128 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 
         {/* 視圖 3：生字庫分頁（純淨自建生字管理） */}
         {activeTab === 'vocab' && (
-          <div className="flex-1 overflow-y-auto p-6 max-w-2xl w-full mx-auto space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex-1 overflow-y-auto p-5 sm:p-6 max-w-2xl w-full mx-auto space-y-5">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="text-lg font-bold text-white">生字庫</h2>
-                <p className="text-[11px] text-zinc-500 mt-0.5">
+                <h2 className="text-xl font-bold text-white">生字庫</h2>
+                <p className="text-sm text-zinc-400 mt-0.5">
                   自建 {vocabList.length} 字 · 內建詞庫已排程 {Object.keys(builtinSrs).length} 字
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('practice')}
-                className="text-xs bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 transition cursor-pointer"
+                className="text-sm bg-amber-300 hover:bg-amber-200 text-zinc-950 font-semibold px-4 py-2.5 min-h-[42px] rounded-full inline-flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-4 h-4" />
                 前往單字練習 →
               </button>
             </div>
 
-            <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-3.5 py-2 text-xs text-zinc-400">
-              自建生字收藏清單（{vocabList.length} 字）· 新文章出現舊單字時會自動微亮標記
-            </div>
-
-            <div className="space-y-3">
-              {vocabList.map((v) => (
-                <div
-                  key={v.id}
-                  className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 space-y-2.5 transition"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-lg font-bold text-white min-w-0 [overflow-wrap:anywhere]">{v.word}</span>
-                        <button
-                          onClick={() => speakText(v.word, 'en-US', playSessionRef.current)}
-                          className="p-1 rounded-full bg-amber-400/20 text-amber-300"
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                        </button>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full border ${
-                            v.isTested && v.nextReviewAt
-                              ? 'bg-sky-500/10 border-sky-400/30 text-sky-300'
-                              : 'bg-zinc-800 border-zinc-700 text-zinc-400'
-                          }`}
-                        >
-                          {v.isTested && v.nextReviewAt
-                            ? `SRS 間隔 ${v.intervalDays || 1} 天 · ${formatRelativeReviewTime(v.nextReviewAt)}`
-                            : '尚未測驗'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-zinc-500 [overflow-wrap:anywhere]">{v.phonetic}</p>
-                      <p className="text-sm text-amber-200 font-medium break-words">{v.meaning}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-                      <button
-                        onClick={() => removeFromVocab(v.id, v.word)}
-                        title="從生字庫移出"
-                        className="px-2 py-1 rounded-lg bg-zinc-800/80 hover:bg-rose-500/20 border border-zinc-700/80 hover:border-rose-400/40 text-zinc-400 hover:text-rose-300 text-xs transition"
-                      >
-                        ✕ 移出
-                      </button>
-                    </div>
-                  </div>
-
+            {vocabList.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="搜尋生字"
+                  value={vocabSearch}
+                  onChange={(e) => setVocabSearch(e.target.value)}
+                  placeholder="搜尋單字、音標、中文釋義或例句..."
+                  className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400/60 rounded-2xl pl-10 pr-10 py-2.5 min-h-[44px] text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                {vocabSearch && (
                   <button
-                    onClick={() => speakText(v.sentenceEn, 'en-US', playSessionRef.current)}
-                    className="text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2.5 py-1 rounded-full inline-flex items-center gap-1"
+                    type="button"
+                    onClick={() => setVocabSearch('')}
+                    aria-label="清除生字搜尋"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                   >
-                    <Volume2 className="w-3 h-3" /> 聽原句原音
+                    <X className="w-4 h-4" />
                   </button>
+                )}
+              </div>
+            )}
 
-                  <div className="text-sm space-y-1 pt-1">
-                    <p className="text-zinc-200">{v.sentenceEn}</p>
-                    <p className="text-zinc-400 text-xs">{v.sentenceZh}</p>
+            {vocabList.length === 0 ? (
+              <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-6 text-center text-sm text-zinc-400">
+                尚未收藏自建生字。在閱讀文章時點擊任何單字，即可查字並收藏到這裡。
+              </div>
+            ) : filteredVocab.length === 0 ? (
+              <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-6 text-center space-y-2.5">
+                <p className="text-sm text-zinc-300">找不到符合「{vocabSearch}」的生字</p>
+                <button
+                  type="button"
+                  onClick={() => setVocabSearch('')}
+                  className="text-sm text-amber-300 underline cursor-pointer"
+                >
+                  清除搜尋條件
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {filteredVocab.map((v) => (
+                  <div
+                    key={v.id}
+                    className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-3 transition"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xl font-bold text-white min-w-0 [overflow-wrap:anywhere]">{v.word}</span>
+                          <button
+                            onClick={() => {
+                              primeActiveAudioChannels(false);
+                              speakText(v.word, 'en-US', playSessionRef.current);
+                            }}
+                            aria-label={`播放 ${v.word}`}
+                            className="p-2 rounded-full bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 transition cursor-pointer"
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
+                          <span
+                            className={`text-[13px] px-2.5 py-0.5 rounded-full border ${
+                              v.isTested && v.nextReviewAt
+                                ? 'bg-sky-500/10 border-sky-400/30 text-sky-300'
+                                : 'bg-zinc-800 border-zinc-700 text-zinc-300'
+                            }`}
+                          >
+                            {v.isTested && v.nextReviewAt
+                              ? `SRS 間隔 ${v.intervalDays || 1} 天 · ${formatRelativeReviewTime(v.nextReviewAt)}`
+                              : '尚未測驗'}
+                          </span>
+                        </div>
+                        {v.phonetic && <p className="text-sm text-zinc-400 [overflow-wrap:anywhere]">{v.phonetic}</p>}
+                        <p className="text-base text-amber-200 font-medium break-words">{v.meaning}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                        <button
+                          onClick={() => removeFromVocab(v.id, v.word)}
+                          title="從生字庫移出"
+                          className="px-3 py-1.5 min-h-[38px] rounded-lg bg-zinc-800/80 hover:bg-rose-500/20 border border-zinc-700/80 hover:border-rose-400/40 text-zinc-300 hover:text-rose-200 text-[13px] transition cursor-pointer"
+                        >
+                          ✕ 移出
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => {
+                        primeActiveAudioChannels(false);
+                        speakText(v.sentenceEn, 'en-US', playSessionRef.current);
+                      }}
+                      className="text-[13px] bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" /> 聽原句原音
+                    </button>
+
+                    <div className="space-y-1 pt-0.5">
+                      <p className="text-base text-zinc-200 leading-relaxed">{v.sentenceEn}</p>
+                      <p className="text-sm text-zinc-400 leading-relaxed">{v.sentenceZh}</p>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -4455,8 +5945,15 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         {activeTab === 'practice' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
             {!(isPracticeSessionActive || isListeningFlashcardActive) && (
-              <div className="max-w-2xl w-full mx-auto px-5 sm:px-8 pt-4 flex justify-end shrink-0">
-                <div className="flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-800 p-1">
+              <div className="max-w-2xl w-full mx-auto px-5 sm:px-8 pt-4 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <div className="px-3 py-1.5 rounded-full bg-zinc-900/90 border border-zinc-800 text-[13px] text-zinc-300 flex items-center gap-2">
+                  <span className="text-amber-300 font-semibold">今日複習</span>
+                  <span>
+                    拼字到期 <strong className="text-white">{dailyDue.spellingDue}</strong> · 聽力到期{' '}
+                    <strong className="text-white">{dailyDue.listeningDue}</strong>
+                  </span>
+                </div>
+                <div className="ml-auto flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-800 p-1">
                   {(
                     [
                       ['spelling', '拼字'],
@@ -4469,8 +5966,8 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       onClick={() => setPracticeType(id)}
                       aria-pressed={practiceType === id}
                       disabled={practiceType !== id && (isPracticeSessionActive || isAudioQuizActive)}
-                      className={`text-xs px-3.5 py-1 rounded-full cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-                        practiceType === id ? 'bg-amber-400/15 text-amber-300 font-medium' : 'text-zinc-400'
+                      className={`text-sm font-medium px-4 py-1.5 min-h-[38px] rounded-full cursor-pointer transition disabled:opacity-40 disabled:cursor-default ${
+                        practiceType === id ? 'bg-amber-400/15 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
                       {label}
@@ -4489,11 +5986,13 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 builtinSrs={builtinSrs}
                 onRecordAnswer={handleRecordQuizAnswer}
                 onSaveToUserVocab={savePracticeWordToUserVocab}
-                onSpeakText={(text, rateOverride) =>
-                  speakText(text, 'en-US', playSessionRef.current, rateOverride)
-                }
+                onSpeakText={(text, rateOverride) => {
+                  primeActiveAudioChannels(false);
+                  return speakText(text, 'en-US', playSessionRef.current, rateOverride);
+                }}
                 onStopSpeaking={() => {
                   ++playSessionRef.current;
+                  stopSharedTtsAudio();
                   cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
                 }}
                 onSessionActiveChange={setIsPracticeSessionActive}
@@ -4511,12 +6010,15 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 onRecordListeningAnswer={handleRecordListeningAnswer}
                 onSaveToUserVocab={(c) => savePracticeWordToUserVocab(c)}
                 speakText={speakText}
+                prefetchSpeech={prefetchSpeech}
                 playSessionRef={playSessionRef}
                 showToast={showToast}
                 isPlaying={isPlaying}
+                isAiAudioActive={voiceEngine === 'ai' && aiTtsStatus !== 'fallback'}
                 stopArticle={stopArticleForQuiz}
                 onActiveChange={setIsAudioQuizActive}
                 onFlashcardActiveChange={setIsListeningFlashcardActive}
+                onHandsFreePlayingChange={setIsHandsFreeQuizPlaying}
               />
             )}
           </div>
@@ -4528,16 +6030,28 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
         )}
       </main>
 
-      {/* 電腦版右側費曼筆記欄（單字練習分頁時自動隱藏以提供更大專注空間） */}
-      {activeTab !== 'practice' && (
-        <aside className="hidden lg:block lg:w-96 h-full border-l border-zinc-800/80 bg-zinc-900/30 p-5 overflow-y-auto shrink-0">
-          {renderNotesPanel()}
+      {/* 電腦版右側費曼筆記欄（僅於閱讀器分頁顯示，預設展開且可收合） */}
+      {activeTab === 'player' && desktopNotesOpen && (
+        <aside className="hidden lg:flex lg:flex-col lg:w-96 h-full border-l border-zinc-800/80 bg-zinc-900/30 shrink-0">
+          <div className="flex items-center justify-between px-5 pt-4 pb-2.5 border-b border-zinc-800/60 shrink-0">
+            <span className="text-[13px] font-medium text-zinc-400">費曼筆記與測驗</span>
+            <button
+              type="button"
+              onClick={() => setDesktopNotesOpen(false)}
+              className="inline-flex items-center gap-1.5 text-[13px] text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+              title="收合右側筆記欄"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+              收合筆記
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-5">{renderNotesPanel()}</div>
         </aside>
       )}
 
       {/* 手機版底部五分頁導覽列（單字練習作答中隱藏，釋放空間給鍵盤與等高面板） */}
       {!(activeTab === 'practice' && (isPracticeSessionActive || isListeningFlashcardActive)) && (
-        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 border-t border-zinc-900 px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
+        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-zinc-950/95 backdrop-blur-md border-t border-zinc-900 px-2 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex justify-around items-center z-40">
           {[
             { id: 'library', label: '書庫', icon: BookOpen },
             { id: 'player', label: '閱讀', icon: Home },
@@ -4551,56 +6065,18 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as TabType)}
-                className={`flex flex-col items-center gap-1 py-1 px-2.5 ${
-                  active ? 'text-amber-300' : 'text-zinc-500'
+                className={`flex flex-col items-center justify-center gap-1 py-1.5 px-3 min-h-[44px] ${
+                  active ? 'text-amber-300' : 'text-zinc-400'
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-medium">{tab.label}</span>
+                <span className="text-xs font-medium">{tab.label}</span>
               </button>
             );
           })}
         </nav>
       )}
-
-      {pocketMode && (
-        <div
-          onDoubleClick={() => {
-            setPocketMode(false);
-            showToast('☀️ 已退出省電防誤觸模式');
-          }}
-          className="fixed inset-0 z-[9999] bg-black text-zinc-900 flex flex-col items-center justify-between p-8 select-none touch-manipulation"
-        >
-          <div className="text-xs tracking-widest uppercase text-zinc-900">
-            OLED 省電防誤觸模式 · 螢幕保持常亮
-          </div>
-
-          <div className="text-center max-w-sm space-y-3 pointer-events-none">
-            <p className="text-sm font-medium text-zinc-800 line-clamp-2">
-              {currentArticle.title}
-            </p>
-            <p className="text-xs text-zinc-900">
-              第 {currentIndex + 1} / {currentArticle.sentences.length} 句 · {isPlaying ? '▶ 朗讀中' : '⏸ 已暫停'}
-            </p>
-          </div>
-
-          <div className="flex flex-col items-center gap-4">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!isPlaying) primeAudioContextSync();
-                setIsPlaying((p) => !p);
-              }}
-              className="px-6 py-2.5 rounded-full border border-zinc-900 text-zinc-800 text-xs active:bg-zinc-900"
-            >
-              {isPlaying ? '暫停朗讀' : '繼續朗讀'}
-            </button>
-            <p className="text-xs text-zinc-900">
-              雙擊畫面任意處即可退出省電模式
-            </p>
-          </div>
-        </div>
-      )}    </div>
+    </div>
   );
 }
 

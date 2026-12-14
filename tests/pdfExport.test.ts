@@ -36,7 +36,7 @@ test('buildPdfFilename uses article title and sanitizes illegal characters', () 
   assert.equal(buildPdfFilename('為何睡眠能清理大腦毒素'), '為何睡眠能清理大腦毒素.pdf');
   assert.equal(buildPdfFilename('A/B:C*D?'), 'A_B_C_D_.pdf');
   assert.equal(buildPdfFilename('', 'Why Sleep Clears Brain Toxins'), 'Why Sleep Clears Brain Toxins.pdf');
-  assert.equal(buildPdfFilename('', ''), 'Hydrogen_精讀講義.pdf');
+  assert.equal(buildPdfFilename('', ''), 'Freedom_English_精讀講義.pdf');
 });
 
 test('buildPdfBodyHtml includes title, summary, note, quotes, quiz, and puts source URL at the bottom', () => {

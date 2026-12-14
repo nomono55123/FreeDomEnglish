@@ -1,6 +1,6 @@
-﻿{
-  "name": "Hydrogen 雙語深度有聲書庫",
-  "short_name": "Hydrogen",
+{
+  "name": "Freedom English 雙語深度有聲書庫",
+  "short_name": "Freedom",
   "description": "跨裝置同步的雙語外媒精讀、語境生字庫與費曼筆記 App",
   "start_url": "/",
   "display": "standalone",
@@ -8,7 +8,18 @@
   "theme_color": "#09090b",
   "icons": [
     {
-      "src": "/vite.svg",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }
