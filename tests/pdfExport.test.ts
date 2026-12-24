@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildFullTextPdfBodyHtml,
+  buildFullTextPdfFilename,
   buildPdfFilename,
   buildPdfBodyHtml,
   buildNotionMarkdown,
   normalizeSourceUrlInput,
+  resolveFullTextPdfMode,
 } from '../src/lib/pdfExport.ts';
 import type { Article } from '../src/data/mockData.ts';
 
@@ -20,7 +23,7 @@ const sampleArticle: Article = {
   keywords: ['sleep', 'brain'],
   sentences: [
     { id: 's1', en: 'While you sleep, your brain is active.', zh: '當你睡覺時，大腦依然活躍。' },
-    { id: 's2', en: 'Fluid flushes out metabolic waste.', zh: '液體會沖走代謝廢物。' },
+    { id: 's2', en: 'Fluid flushes out metabolic waste.', zh: '翻譯：液體會沖走代謝廢物。' },
   ],
   quiz: [
     {
@@ -60,6 +63,66 @@ test('buildPdfBodyHtml includes title, summary, note, quotes, quiz, and puts sou
   assert.ok(html.indexOf('https://example.com/sleep') > html.indexOf('What happens in the brain'));
   assert.doesNotMatch(html, /中英對照精讀全文/);
   assert.doesNotMatch(html, /oklch/i);
+});
+
+test('full-text PDF helpers support pure English and bilingual modes without notes/quiz clutter', () => {
+  assert.equal(resolveFullTextPdfMode('en'), 'en');
+  assert.equal(resolveFullTextPdfMode('bilingual'), 'bilingual');
+  assert.equal(resolveFullTextPdfMode('blind'), 'bilingual');
+
+  assert.equal(
+    buildFullTextPdfFilename('為何睡眠能清理大腦毒素', 'Why Sleep Clears Brain Toxins', 'en'),
+    'Why Sleep Clears Brain Toxins_純英文全文.pdf'
+  );
+  assert.equal(
+    buildFullTextPdfFilename('為何睡眠能清理大腦毒素', 'Why Sleep Clears Brain Toxins', 'bilingual'),
+    '為何睡眠能清理大腦毒素_中英全文.pdf'
+  );
+
+  const enHtml = buildFullTextPdfBodyHtml({
+    article: sampleArticle,
+    topic: '科學',
+    mode: 'en',
+  });
+  assert.match(enHtml, /純英全文/);
+  assert.match(enHtml, /While you sleep, your brain is active\./);
+  assert.match(enHtml, /Fluid flushes out metabolic waste\./);
+  assert.doesNotMatch(enHtml, /當你睡覺時，大腦依然活躍/);
+  assert.doesNotMatch(enHtml, /液體會沖走代謝廢物/);
+  assert.doesNotMatch(enHtml, /What happens in the brain during deep sleep/);
+  assert.match(enHtml, /https:\/\/example\.com\/sleep/);
+  assert.doesNotMatch(enHtml, /oklch/i);
+
+  const biHtml = buildFullTextPdfBodyHtml({
+    article: sampleArticle,
+    topic: '科學',
+    mode: 'bilingual',
+  });
+  assert.match(biHtml, /中英對照全文/);
+  assert.match(biHtml, /當你睡覺時，大腦依然活躍/);
+  assert.match(biHtml, /液體會沖走代謝廢物/);
+  assert.doesNotMatch(biHtml, /翻譯：液體會沖走代謝廢物/);
+  assert.match(biHtml, /break-inside:avoid/);
+  assert.doesNotMatch(biHtml, /What happens in the brain during deep sleep/);
+  assert.doesNotMatch(biHtml, /oklch/i);
+
+  // 60-sentence long article renders cleanly with page-break blocks
+  const longArticle: Article = {
+    ...sampleArticle,
+    sentences: Array.from({ length: 60 }, (_, i) => ({
+      id: `long-${i}`,
+      en: `Long article sentence number ${i + 1} with enough content to verify layout.`,
+      zh: `長篇文章第 ${i + 1} 句測試內容。`,
+    })),
+  };
+  const longHtml = buildFullTextPdfBodyHtml({
+    article: longArticle,
+    topic: '科學',
+    mode: 'bilingual',
+  });
+  assert.match(longHtml, /共 60 句/);
+  assert.match(longHtml, /#60/);
+  assert.match(longHtml, /長篇文章第 60 句測試內容/);
 });
 
 test('buildNotionMarkdown includes quiz questions and source URL', () => {

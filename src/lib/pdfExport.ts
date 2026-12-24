@@ -163,6 +163,86 @@ ${noteText || '（尚未填寫心得）'}${
   }`;
 }
 
+export type FullTextPdfMode = 'en' | 'bilingual';
+
+export function resolveFullTextPdfMode(
+  subtitleMode: 'bilingual' | 'en' | 'blind'
+): FullTextPdfMode {
+  return subtitleMode === 'en' ? 'en' : 'bilingual';
+}
+
+export function buildFullTextPdfFilename(
+  title?: string,
+  titleEn?: string,
+  mode: FullTextPdfMode = 'bilingual'
+): string {
+  const preferred = mode === 'en' ? (titleEn || title || '').trim() : (title || titleEn || '').trim();
+  const base = preferred || 'Freedom_English';
+  const safe = base.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 52);
+  const suffix = mode === 'en' ? '_純英文全文.pdf' : '_中英全文.pdf';
+  return `${safe || 'Freedom_English'}${suffix}`;
+}
+
+export interface FullTextPdfParams {
+  article: Article;
+  topic: string;
+  mode: FullTextPdfMode;
+}
+
+export function buildFullTextPdfBodyHtml(params: FullTextPdfParams): string {
+  const { article, topic, mode } = params;
+  const isEnOnly = mode === 'en';
+  const modeLabel = isEnOnly ? '純英全文' : '中英對照全文';
+  const sentences = article.sentences || [];
+
+  const bodyBlocksHtml = sentences
+    .map((s, idx) => {
+      const cleanEn = (s.en || '').trim();
+      const cleanZh = cleanZhPrefix(cleanZhPrefix(s.zh || ''));
+      if (isEnOnly) {
+        return `<p data-pdf-block="1" style="font-size:13px;line-height:1.72;margin:0 0 10px 0;color:#18181b;page-break-inside:avoid;break-inside:avoid;"><span style="display:inline-block;min-width:22px;font-size:11px;font-weight:700;color:#b45309;margin-right:6px;">${idx + 1}.</span>${escapeHtml(cleanEn)}</p>`;
+      }
+      const zhLineHtml = cleanZh
+        ? `<div style="font-size:12px;line-height:1.58;color:#52525b;margin-top:4px;">${escapeHtml(cleanZh)}</div>`
+        : '';
+      return `<div data-pdf-block="1" style="padding:8px 11px;margin-bottom:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;page-break-inside:avoid;break-inside:avoid;"><div style="font-size:13px;line-height:1.55;font-weight:600;color:#18181b;"><span style="color:#b45309;font-size:11.5px;font-weight:700;margin-right:6px;">#${idx + 1}</span>${escapeHtml(cleanEn)}</div>${zhLineHtml}</div>`;
+    })
+    .join('');
+
+  const sourceUrlHtml = article.sourceUrl
+    ? `
+      <div data-pdf-block="1" style="border-top:1px solid #e4e4e7;padding-top:10px;margin-top:10px;page-break-inside:avoid;break-inside:avoid;">
+        <div style="font-size:11px;font-weight:700;color:#52525b;margin-bottom:3px;">🔗 原文網址</div>
+        <a href="${escapeHtml(article.sourceUrl)}" style="font-size:11px;color:#b45309;word-break:break-all;text-decoration:underline;">${escapeHtml(article.sourceUrl)}</a>
+      </div>`
+    : '';
+
+  const mainTitle = isEnOnly ? article.titleEn || article.title : article.title || article.titleEn;
+  const subTitle =
+    isEnOnly && article.title && article.title !== mainTitle
+      ? article.title
+      : !isEnOnly && article.titleEn && article.titleEn !== mainTitle
+      ? article.titleEn
+      : '';
+
+  return `
+    <div data-pdf-block="1" style="border-bottom:2px solid #18181b;padding-bottom:10px;margin-bottom:14px;page-break-inside:avoid;break-inside:avoid;">
+      <div style="margin-bottom:5px;">
+        <span style="display:inline-block;font-size:11px;background:#f4f4f5;color:#52525b;padding:2px 8px;border-radius:99px;margin-right:6px;">
+          ${escapeHtml(topic)} · ${escapeHtml(article.level)} · ${escapeHtml(article.duration)} · 共 ${sentences.length} 句
+        </span>
+        <span style="display:inline-block;font-size:11px;background:#fffbeb;color:#b45309;border:1px solid #fde68a;padding:2px 8px;border-radius:99px;font-weight:700;">
+          ${modeLabel}
+        </span>
+      </div>
+      <h1 style="font-size:19px;margin:2px 0;line-height:1.35;color:#18181b;font-weight:700;">${escapeHtml(mainTitle)}</h1>
+      ${subTitle ? `<p style="font-size:12.5px;color:#71717a;margin:2px 0 0 0;">${escapeHtml(subTitle)}</p>` : ''}
+    </div>
+    ${bodyBlocksHtml}
+    ${sourceUrlHtml}
+  `;
+}
+
 export type SourceUrlNormalizationResult =
   | { ok: true; url?: string }
   | { ok: false };

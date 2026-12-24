@@ -5,8 +5,12 @@ import {
   AI_MID_STREAM_JUMP_PREROLL_MS,
   BILINGUAL_INTRA_GAP_MS,
   MP3_24KHZ_48KBPS_FRAME_BYTES,
+  buildFullArticleMp3Track,
   buildKeepAliveWavDataUrl,
   buildSilentMp3Frames,
+  computeEdgeMp3DurationMs,
+  findSentenceIndexAtTimeMs,
+  formatTrackTimeMmSs,
   isEdge24k48kMonoMp3,
   prependMp3SilenceFrames,
   prependMp3SilenceToBlob,
@@ -99,4 +103,82 @@ test('buildKeepAliveWavDataUrl produces a 1s 8kHz 16-bit PCM WAV with continuous
   assert.equal(raw.readInt16LE(44), 0);
   assert.ok(Math.abs(raw.readInt16LE(44 + 50 * 2)) > 0);
   assert.ok(Math.abs(raw.readInt16LE(44 + 50 * 2)) <= 10);
+});
+
+test('buildFullArticleMp3Track constructs single MP3 and accurate timeline for en_only, en_zh, and zh_en', () => {
+  const makeEdgeFrames = (count: number, tag: number) => {
+    const out = new Uint8Array(count * MP3_24KHZ_48KBPS_FRAME_BYTES);
+    for (let i = 0; i < count; i += 1) {
+      const off = i * MP3_24KHZ_48KBPS_FRAME_BYTES;
+      out[off] = 0xff;
+      out[off + 1] = 0xf3;
+      out[off + 2] = 0x64;
+      out[off + 3] = 0xc4;
+      out[off + 5] = tag;
+    }
+    return out;
+  };
+
+  const en0 = makeEdgeFrames(10, 0x10); // 240ms
+  const en1 = makeEdgeFrames(15, 0x11); // 360ms
+  const zh0 = makeEdgeFrames(8, 0x20); // 192ms
+  const zh1 = new Uint8Array(0); // empty translation fallback
+
+  const trackEnZh = buildFullArticleMp3Track({
+    mode: 'en_zh',
+    enSegments: [en0, en1],
+    zhSegments: [zh0, zh1],
+    pauseGapMs: 900, // ceil(900/24)=38 frames = 912ms
+    intraGapMs: 450, // ceil(450/24)=19 frames = 456ms
+    preRollMs: 500, // ceil(500/24)=21 frames = 504ms
+  });
+
+  // Expected: 504ms preRoll + (240 + 456 + 192) speech0 + 912ms pauseGap + 360ms speech1 (no intraGap because zh1 empty)
+  assert.equal(trackEnZh.preRollMs, 504);
+  assert.equal(trackEnZh.sentenceTimeline.length, 2);
+  assert.deepEqual(trackEnZh.sentenceTimeline[0], {
+    index: 0,
+    startMs: 0,
+    seekMs: 504,
+    speechEndMs: 504 + 240 + 456 + 192,
+    endMs: 504 + 240 + 456 + 192 + 912,
+  });
+  assert.deepEqual(trackEnZh.sentenceTimeline[1], {
+    index: 1,
+    startMs: 2304,
+    seekMs: 2304,
+    speechEndMs: 2304 + 360,
+    endMs: 2304 + 360,
+  });
+  assert.equal(trackEnZh.totalDurationMs, 2664);
+  assert.equal(computeEdgeMp3DurationMs(trackEnZh.blob.size), 2664);
+
+  assert.equal(findSentenceIndexAtTimeMs(trackEnZh.sentenceTimeline, 0), 0);
+  assert.equal(findSentenceIndexAtTimeMs(trackEnZh.sentenceTimeline, 1600), 0);
+  assert.equal(findSentenceIndexAtTimeMs(trackEnZh.sentenceTimeline, 2304), 1);
+  assert.equal(findSentenceIndexAtTimeMs(trackEnZh.sentenceTimeline, 9999), 1);
+
+  // Re-stitching in en_only mode omits zh and intraGap
+  const trackEnOnly = buildFullArticleMp3Track({
+    mode: 'en_only',
+    enSegments: [en0, en1],
+    zhSegments: [zh0, zh1],
+    pauseGapMs: 900,
+    preRollMs: 500,
+  });
+  assert.equal(trackEnOnly.totalDurationMs, 504 + 240 + 912 + 360);
+
+  // zh_en ordering swaps sentence 0 speech length equivalently
+  const trackZhEn = buildFullArticleMp3Track({
+    mode: 'zh_en',
+    enSegments: [en0, en1],
+    zhSegments: [zh0, zh1],
+    pauseGapMs: 900,
+    intraGapMs: 450,
+    preRollMs: 500,
+  });
+  assert.equal(trackZhEn.totalDurationMs, trackEnZh.totalDurationMs);
+
+  assert.equal(formatTrackTimeMmSs(0), '00:00');
+  assert.equal(formatTrackTimeMmSs(72_500), '01:12');
 });

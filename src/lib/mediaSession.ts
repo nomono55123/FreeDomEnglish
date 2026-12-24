@@ -2,7 +2,13 @@
 // - 顯示當前播放文章與句數進度
 // - 支援鎖屏與藍牙耳機上的 播放 / 暫停 / 上一句 / 下一句 / 停止 按鍵
 
-export type MediaSessionActionName = 'play' | 'pause' | 'previoustrack' | 'nexttrack' | 'stop';
+export type MediaSessionActionName =
+  | 'play'
+  | 'pause'
+  | 'previoustrack'
+  | 'nexttrack'
+  | 'stop'
+  | 'seekto';
 
 export interface MediaMetadataInitLike {
   title: string;
@@ -10,10 +16,20 @@ export interface MediaMetadataInitLike {
   album?: string;
 }
 
+export interface MediaPositionStateLike {
+  duration: number;
+  position: number;
+  playbackRate?: number;
+}
+
 export interface MediaSessionLike {
   metadata: unknown;
   playbackState?: 'none' | 'paused' | 'playing';
-  setActionHandler: (action: MediaSessionActionName, handler: (() => void) | null) => void;
+  setActionHandler: (
+    action: MediaSessionActionName,
+    handler: ((details?: { seekTime?: number }) => void) | null
+  ) => void;
+  setPositionState?: (state?: MediaPositionStateLike) => void;
 }
 
 export interface MediaSessionHandlers {
@@ -21,6 +37,7 @@ export interface MediaSessionHandlers {
   onPause: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onSeekTo?: (seekTimeSec: number) => void;
 }
 
 const TRACKED_ACTIONS: MediaSessionActionName[] = [
@@ -29,12 +46,13 @@ const TRACKED_ACTIONS: MediaSessionActionName[] = [
   'previoustrack',
   'nexttrack',
   'stop',
+  'seekto',
 ];
 
 function safeSetActionHandler(
   ms: MediaSessionLike,
   action: MediaSessionActionName,
-  handler: (() => void) | null
+  handler: ((details?: { seekTime?: number }) => void) | null
 ): void {
   try {
     ms.setActionHandler(action, handler);
@@ -54,11 +72,44 @@ export function clearMediaSession(customSession?: MediaSessionLike | null): void
   try {
     ms.playbackState = 'none';
     ms.metadata = null;
+    ms.setPositionState?.();
   } catch {
     // ignore
   }
   for (const action of TRACKED_ACTIONS) {
     safeSetActionHandler(ms, action, null);
+  }
+}
+
+export function syncMediaSessionPosition(options: {
+  durationSec: number;
+  positionSec: number;
+  playbackRate?: number;
+  mediaSession?: MediaSessionLike | null;
+}): boolean {
+  const ms =
+    options.mediaSession !== undefined
+      ? options.mediaSession
+      : typeof navigator !== 'undefined' && 'mediaSession' in navigator
+      ? (navigator.mediaSession as unknown as MediaSessionLike)
+      : null;
+  if (!ms || typeof ms.setPositionState !== 'function') {
+    return false;
+  }
+  const duration = Number.isFinite(options.durationSec) ? Math.max(0, options.durationSec) : 0;
+  if (duration <= 0) return false;
+  const position = Number.isFinite(options.positionSec)
+    ? Math.min(duration, Math.max(0, options.positionSec))
+    : 0;
+  try {
+    ms.setPositionState({
+      duration,
+      position,
+      playbackRate: options.playbackRate ?? 1,
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -117,6 +168,17 @@ export function syncMediaSession(options: {
   safeSetActionHandler(ms, 'previoustrack', options.handlers.onPrev);
   safeSetActionHandler(ms, 'nexttrack', options.handlers.onNext);
   safeSetActionHandler(ms, 'stop', options.handlers.onPause);
+  safeSetActionHandler(
+    ms,
+    'seekto',
+    options.handlers.onSeekTo
+      ? (details) => {
+          if (details && typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+            options.handlers.onSeekTo?.(details.seekTime);
+          }
+        }
+      : null
+  );
 
   return true;
 }
