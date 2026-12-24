@@ -12,10 +12,12 @@ import {
   fetchArticleVoicePack,
   fetchEdgeTtsBlob,
   fetchMultiEdgeTtsBlob,
+  getCachedArticleVoicePack,
   getSharedTtsAudioTimeMs,
   getSilentWavDataUrl,
   playArticleTrackOnSharedAudio,
   playTtsBlobOnSharedAudio,
+  prefetchArticleVoicePack,
   seekSharedTtsAudioMs,
   unlockSharedTtsAudioSync,
   type AudioElementLike,
@@ -588,3 +590,95 @@ test('playArticleTrackOnSharedAudio handles deferred metadata seek, timeupdate f
   fakeAudio.onended?.();
   assert.equal(await playPromise, 'ended');
 });
+
+test('prefetchArticleVoicePack warms cache quietly without tripping breaker and shares in-flight request with foreground', async () => {
+  const packCache = new TtsVoicePackLruCache(4);
+  const breaker = new TtsCircuitBreaker(1, 60_000);
+  const inFlight = new Map<string, Promise<Uint8Array[]>>();
+  const queue = new TtsFetchQueue(1);
+
+  // Failure during prefetch must return null without throwing or tripping circuit breaker
+  const failingFetch = (async () => new Response('Upstream busy', { status: 502 })) as unknown as typeof fetch;
+  const failedPrefetch = await prefetchArticleVoicePack({
+    sentences: ['Warmup one', 'Warmup two'],
+    voice: 'en-GB-RyanNeural',
+    rate: 1.0,
+    fetchImpl: failingFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+  });
+  assert.equal(failedPrefetch, null);
+  assert.equal(breaker.canAttempt(), true);
+  assert.equal(
+    getCachedArticleVoicePack({
+      sentences: ['Warmup one', 'Warmup two'],
+      voice: 'en-GB-RyanNeural',
+      rate: 1.0,
+      packCache,
+    }),
+    undefined
+  );
+
+  // In-flight prefetch deduplicates with foreground fetchArticleVoicePack and updates cache
+  let calls = 0;
+  let releaseFetch: (() => void) | null = null;
+  const slowSuccessFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    calls += 1;
+    await new Promise<void>((r) => {
+      releaseFetch = r;
+    });
+    const body = JSON.parse(String(init?.body || '{}'));
+    const segs = (body.sentences as string[]).map((_, idx) => {
+      const out = new Uint8Array(MP3_24KHZ_48KBPS_FRAME_BYTES);
+      out.set([0xff, 0xf3, 0x64, 0xc4, idx + 10], 0);
+      return out;
+    });
+    const packet = encodeTtsBatchPacket(segs);
+    return new Response(packet.slice().buffer, {
+      status: 200,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  }) as unknown as typeof fetch;
+
+  const prefetchPromise = prefetchArticleVoicePack({
+    sentences: ['Line A', 'Line B'],
+    voice: 'zh-TW-YunJheNeural',
+    rate: 1.0,
+    fetchImpl: slowSuccessFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+  });
+
+  const fgPromise = fetchArticleVoicePack({
+    sentences: ['Line A', 'Line B'],
+    voice: 'zh-TW-YunJheNeural',
+    rate: 1.0,
+    fetchImpl: slowSuccessFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+  releaseFetch?.();
+
+  const [prefetchedSegs, fgRes] = await Promise.all([prefetchPromise, fgPromise]);
+  assert.equal(calls, 1);
+  assert.ok(prefetchedSegs !== null);
+  assert.equal(fgRes.segments.length, 2);
+  assert.equal(fgRes.segments[0][4], 10);
+  assert.ok(
+    getCachedArticleVoicePack({
+      sentences: ['Line A', 'Line B'],
+      voice: 'zh-TW-YunJheNeural',
+      rate: 1.0,
+      packCache,
+    }) !== undefined
+  );
+});
+

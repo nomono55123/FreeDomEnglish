@@ -389,9 +389,10 @@ export function buildSsmlFrame(options: {
   xmlLang: string;
   ratePercent: string;
   text: string;
+  maxLength?: number;
 }): string {
   const fullVoice = normalizeMicrosoftVoiceName(options.voiceShortName);
-  const safeText = escapeXmlText(sanitizeTtsText(options.text));
+  const safeText = escapeXmlText(sanitizeTtsText(options.text, options.maxLength ?? EDGE_MAX_TEXT_LENGTH));
   const ssml =
     `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${options.xmlLang}'>` +
     `<voice name='${fullVoice}'><prosody pitch='+0Hz' rate='${options.ratePercent}' volume='+0%'>${safeText}</prosody></voice></speak>`;
@@ -584,6 +585,32 @@ export function orderEdgeEndpointsForLang(
 export const EDGE_BATCH_MAX_ITEMS = 80;
 export const EDGE_BATCH_SENTENCE_MAX_LENGTH = 4000;
 export const EDGE_BATCH_WINDOW_SIZE = 8;
+export const EDGE_BATCH_SHARD_THRESHOLD = 8;
+export const EDGE_BATCH_MAX_SHARDS = 3;
+
+export function computeEdgeBatchShardCount(itemCount: number): number {
+  if (!Number.isFinite(itemCount) || itemCount < EDGE_BATCH_SHARD_THRESHOLD) {
+    return 1;
+  }
+  if (itemCount >= 22) {
+    return Math.min(EDGE_BATCH_MAX_SHARDS, itemCount);
+  }
+  return Math.min(2, itemCount);
+}
+
+export function splitBatchItemsIntoShards<T>(
+  items: readonly T[],
+  maxShards = EDGE_BATCH_MAX_SHARDS
+): T[][] {
+  if (items.length === 0) return [];
+  const shardCount = Math.max(1, Math.min(maxShards, items.length));
+  if (shardCount === 1) return [[...items]];
+  const shards: T[][] = Array.from({ length: shardCount }, () => []);
+  for (let i = 0; i < items.length; i += 1) {
+    shards[i % shardCount].push(items[i]);
+  }
+  return shards.filter((s) => s.length > 0);
+}
 
 const ETB1_MAGIC_0 = 0x45; // 'E'
 const ETB1_MAGIC_1 = 0x54; // 'T'

@@ -1054,6 +1054,23 @@ export function buildArticleVoicePackKey(
   return `${voice}::${ratePercent}::${cleanSentences.length}::${cleanSentences.join('\u001f')}`;
 }
 
+export function getCachedArticleVoicePack(options: {
+  sentences: readonly string[];
+  voice: string;
+  rate: number;
+  packCache?: TtsVoicePackLruCache;
+}): Uint8Array[] | undefined {
+  const cleanSentences = options.sentences.map((s) =>
+    sanitizeTtsText(s, EDGE_BATCH_SENTENCE_MAX_LENGTH)
+  );
+  if (cleanSentences.length === 0 || cleanSentences.every((s) => s.length === 0)) {
+    return cleanSentences.map(() => new Uint8Array(0));
+  }
+  const cache = options.packCache ?? voicePackCache;
+  const key = buildArticleVoicePackKey(cleanSentences, options.voice, options.rate);
+  return cache.get(key);
+}
+
 export async function fetchArticleVoicePack(options: {
   sentences: readonly string[];
   voice: string;
@@ -1067,6 +1084,8 @@ export async function fetchArticleVoicePack(options: {
   nowMs?: number;
   signal?: AbortSignal;
   chunkSize?: number;
+  priority?: TtsFetchPriority;
+  isPrefetch?: boolean;
 }): Promise<{ segments: Uint8Array[]; fromCache: boolean }> {
   const cleanSentences = options.sentences.map((s) =>
     sanitizeTtsText(s, EDGE_BATCH_SENTENCE_MAX_LENGTH)
@@ -1101,13 +1120,15 @@ export async function fetchArticleVoicePack(options: {
 
   const ratePercent = formatEdgeRatePercent(options.rate);
   const chunkLimit = Math.max(1, options.chunkSize ?? TTS_BATCH_CHUNK_SIZE);
+  const priority: TtsFetchPriority = options.priority ?? (options.isPrefetch ? 'low' : 'high');
+  const maxAttempts = options.isPrefetch ? 1 : 2;
 
   let sharedPromise = inFlight.get(key);
   if (!sharedPromise) {
     sharedPromise = (async () => {
       try {
         return await queue.enqueue(
-          'high',
+          priority,
           async () => {
             const alreadyCached = cache.get(key);
             if (alreadyCached) {
@@ -1135,7 +1156,7 @@ export async function fetchArticleVoicePack(options: {
               let chunkResult: Uint8Array[] | null = null;
               let lastErr: Error | null = null;
 
-              for (let attempt = 1; attempt <= 2; attempt += 1) {
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), chunkTimeoutMs);
                 try {
@@ -1154,11 +1175,11 @@ export async function fetchArticleVoicePack(options: {
                     const tripFast = res.status === 404 || contentType.includes('text/html');
                     if (tripFast) {
                       breaker.recordFailure(Date.now(), true);
-                    } else if (attempt === 2) {
+                    } else if (!options.isPrefetch && attempt === maxAttempts) {
                       breaker.recordFailure(Date.now(), false);
                     }
                     const err = new TtsFetchError(`TTS batch HTTP ${res.status}`, tripFast);
-                    if (tripFast || attempt >= 2) {
+                    if (tripFast || attempt >= maxAttempts) {
                       throw err;
                     }
                     lastErr = err;
@@ -1179,19 +1200,19 @@ export async function fetchArticleVoicePack(options: {
                   break;
                 } catch (err) {
                   if (err instanceof TtsFetchError) {
-                    if (err.shouldTripImmediately || attempt >= 2) {
+                    if (err.shouldTripImmediately || attempt >= maxAttempts) {
                       throw err;
                     }
                     lastErr = err;
                   } else {
-                    if (attempt === 2) {
+                    if (!options.isPrefetch && attempt === maxAttempts) {
                       breaker.recordFailure(Date.now(), false);
                     }
                     const wrapped = new TtsFetchError(
                       err instanceof Error ? err.message : 'TTS batch fetch failed',
                       false
                     );
-                    if (attempt >= 2) {
+                    if (attempt >= maxAttempts) {
                       throw wrapped;
                     }
                     lastErr = wrapped;
@@ -1244,6 +1265,44 @@ export async function fetchArticleVoicePack(options: {
   });
 
   return { segments, fromCache: false };
+}
+
+export async function prefetchArticleVoicePack(options: {
+  sentences: readonly string[];
+  voice: string;
+  rate: number;
+  fetchImpl?: typeof fetch;
+  packCache?: TtsVoicePackLruCache;
+  breaker?: TtsCircuitBreaker;
+  inFlightMap?: Map<string, Promise<Uint8Array[]>>;
+  queue?: TtsFetchQueue;
+  timeoutMs?: number;
+  nowMs?: number;
+  signal?: AbortSignal;
+  chunkSize?: number;
+}): Promise<Uint8Array[] | null> {
+  const breaker = options.breaker ?? defaultBreaker;
+  const nowMs = options.nowMs ?? Date.now();
+  if (!breaker.canAttempt(nowMs)) return null;
+
+  const cached = getCachedArticleVoicePack({
+    sentences: options.sentences,
+    voice: options.voice,
+    rate: options.rate,
+    packCache: options.packCache,
+  });
+  if (cached) return cached;
+
+  try {
+    const res = await fetchArticleVoicePack({
+      ...options,
+      priority: 'low',
+      isPrefetch: true,
+    });
+    return res.segments;
+  } catch {
+    return null;
+  }
 }
 
 export function seekSharedTtsAudioMs(targetMs: number): boolean {

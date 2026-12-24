@@ -103,6 +103,7 @@ import {
   buildFullArticleMp3Track,
   findSentenceIndexAtTimeMs,
   formatTrackTimeMmSs,
+  stitchEdgeMp3BlobsWithSilence,
   type FullArticleMp3Track,
 } from './lib/mp3PreRoll';
 import {
@@ -117,10 +118,12 @@ import {
   fetchArticleVoicePack,
   fetchEdgeTtsBlob,
   fetchMultiEdgeTtsBlob,
+  getCachedArticleVoicePack,
   getSharedTtsAudioTimeMs,
   isKeepAliveWarm,
   playArticleTrackOnSharedAudio,
   playTtsBlobOnSharedAudio,
+  prefetchArticleVoicePack,
   prefetchEdgeTtsAudio,
   prefetchMultiEdgeTtsAudio,
   resetAiTtsCircuitBreaker,
@@ -1821,14 +1824,24 @@ export default function App() {
     const zhSig = zhTexts.join('\u001f');
     const loaded = loadedVoicePackRef.current;
 
-    const matchesEn =
+    const loadedEnMatches =
       Boolean(loaded) &&
       loaded!.articleId === article.id &&
       Boolean(enVoice) &&
       loaded!.enVoice === enVoice!.shortName &&
       loaded!.rateEn === speechRateEn &&
       loaded!.enSignature === enSig;
-    const matchesZh =
+    const resolvedEnSegs = loadedEnMatches
+      ? loaded!.enSegments
+      : enVoice
+      ? getCachedArticleVoicePack({
+          sentences: enTexts,
+          voice: enVoice.shortName,
+          rate: speechRateEn,
+        }) ?? null
+      : null;
+
+    const loadedZhMatches =
       !needsZh ||
       (Boolean(loaded) &&
         loaded!.zhSegments !== null &&
@@ -1836,18 +1849,51 @@ export default function App() {
         loaded!.zhVoice === zhVoice!.shortName &&
         loaded!.rateZh === speechRateZh &&
         loaded!.zhSignature === zhSig);
+    const resolvedZhSegs = !needsZh
+      ? null
+      : loadedZhMatches
+      ? loaded!.zhSegments
+      : zhVoice
+      ? getCachedArticleVoicePack({
+          sentences: zhTexts,
+          voice: zhVoice.shortName,
+          rate: speechRateZh,
+        }) ?? null
+      : null;
 
-    if (voiceEngine === 'ai' && matchesEn && matchesZh && loaded) {
+    if (
+      voiceEngine === 'ai' &&
+      enVoice &&
+      resolvedEnSegs &&
+      (!needsZh || (zhVoice && resolvedZhSegs))
+    ) {
+      if (!loadedEnMatches || (needsZh && !loadedZhMatches)) {
+        loadedVoicePackRef.current = {
+          articleId: article.id,
+          enVoice: enVoice.shortName,
+          rateEn: speechRateEn,
+          enSignature: enSig,
+          enSegments: resolvedEnSegs,
+          zhVoice: zhVoice?.shortName ?? '',
+          rateZh: speechRateZh,
+          zhSignature: zhSig,
+          zhSegments: needsZh
+            ? resolvedZhSegs
+            : loaded?.articleId === article.id
+            ? loaded.zhSegments
+            : null,
+        };
+      }
       const track = buildFullArticleMp3Track({
         mode: audioMode,
-        enSegments: loaded.enSegments,
-        zhSegments: needsZh ? loaded.zhSegments ?? [] : [],
+        enSegments: resolvedEnSegs,
+        zhSegments: needsZh ? resolvedZhSegs ?? [] : [],
         pauseGapMs: pauseGap * 1000,
         intraGapMs: BILINGUAL_INTRA_GAP_MS,
         preRollMs: AI_COLD_START_PREROLL_MS,
       });
       const signature = `${enSig}||${needsZh ? zhSig : ''}`;
-      const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice?.shortName ?? ''}::${zhVoice?.shortName ?? ''}::${signature}`;
+      const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice.shortName}::${zhVoice?.shortName ?? ''}::${signature}`;
       activeTrackRef.current = track;
       activeTrackMetaRef.current = { articleId: article.id, metaKey };
       setActiveTrackInfo(track);
@@ -1884,6 +1930,162 @@ export default function App() {
     preferredEnVoice,
     preferredZhVoice,
     voiceEngine,
+  ]);
+
+  // Layer 1：進入／切換／剛建立文章後靜默於背景預載全文語音包，讓使用者按下播放時直接 0ms 開播
+  useEffect(() => {
+    if (
+      !authSession ||
+      isPlaying ||
+      isHandsFreeQuizPlaying ||
+      voiceEngine !== 'ai' ||
+      !canAttemptAiTts()
+    ) {
+      return;
+    }
+    if (activeTab !== 'player' && activeTab !== 'library') return;
+
+    const article = articlesRef.current.find((a) => a.id === currentArticleId) ?? currentArticle;
+    if (!article || article.sentences.length === 0) return;
+
+    const enVoice = resolveAiVoiceForRole('en-US', preferredEnVoice);
+    const zhVoice = resolveAiVoiceForRole('zh-TW', preferredZhVoice);
+    const needsZh = audioMode !== 'en_only';
+    if (!enVoice || (needsZh && !zhVoice)) return;
+
+    const enTexts = article.sentences.map((s) => s.en.trim());
+    const hasPendingZh = needsZh && article.sentences.some((s) => isPendingTranslationText(s.zh));
+    const zhTexts = article.sentences.map((s) =>
+      isPendingTranslationText(s.zh) ? '' : cleanZhPrefix(cleanZhPrefix(s.zh))
+    );
+    const enSig = enTexts.join('\u001f');
+    const zhSig = zhTexts.join('\u001f');
+
+    const cachedEn = getCachedArticleVoicePack({
+      sentences: enTexts,
+      voice: enVoice.shortName,
+      rate: speechRateEn,
+    });
+    const cachedZh =
+      needsZh && zhVoice && !hasPendingZh
+        ? getCachedArticleVoicePack({
+            sentences: zhTexts,
+            voice: zhVoice.shortName,
+            rate: speechRateZh,
+          })
+        : undefined;
+
+    const needFetchEn = !cachedEn;
+    const needFetchZh = needsZh && !hasPendingZh && !cachedZh;
+    if (!needFetchEn && !needFetchZh) return;
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (ctrl.signal.aborted) return;
+      void Promise.all([
+        cachedEn
+          ? Promise.resolve<Uint8Array[] | null>(cachedEn)
+          : prefetchArticleVoicePack({
+              sentences: enTexts,
+              voice: enVoice.shortName,
+              rate: speechRateEn,
+              signal: ctrl.signal,
+            }),
+        !needsZh || hasPendingZh || !zhVoice
+          ? Promise.resolve<Uint8Array[] | null>(null)
+          : cachedZh
+          ? Promise.resolve<Uint8Array[] | null>(cachedZh)
+          : prefetchArticleVoicePack({
+              sentences: zhTexts,
+              voice: zhVoice.shortName,
+              rate: speechRateZh,
+              signal: ctrl.signal,
+            }),
+      ]).then(([enSegs, zhSegs]) => {
+        if (ctrl.signal.aborted || !enSegs) return;
+        const stillSamePause =
+          !articleSequenceRef.current &&
+          currentArticle.id === article.id;
+        if (!stillSamePause) return;
+
+        const prevLoaded = loadedVoicePackRef.current;
+        const preservedZhSegments =
+          needsZh && !hasPendingZh
+            ? zhSegs
+            : prevLoaded &&
+              prevLoaded.articleId === article.id &&
+              prevLoaded.zhSegments !== null &&
+              prevLoaded.zhVoice === (zhVoice?.shortName ?? '') &&
+              prevLoaded.rateZh === speechRateZh &&
+              prevLoaded.zhSignature === zhSig
+            ? prevLoaded.zhSegments
+            : null;
+
+        loadedVoicePackRef.current = {
+          articleId: article.id,
+          enVoice: enVoice.shortName,
+          rateEn: speechRateEn,
+          enSignature: enSig,
+          enSegments: enSegs,
+          zhVoice: zhVoice?.shortName ?? '',
+          rateZh: speechRateZh,
+          zhSignature: zhSig,
+          zhSegments: preservedZhSegments,
+        };
+
+        if (needsZh && (hasPendingZh || !zhSegs)) return;
+
+        const track = buildFullArticleMp3Track({
+          mode: audioMode,
+          enSegments: enSegs,
+          zhSegments: needsZh ? zhSegs ?? [] : [],
+          pauseGapMs: pauseGap * 1000,
+          intraGapMs: BILINGUAL_INTRA_GAP_MS,
+          preRollMs: AI_COLD_START_PREROLL_MS,
+        });
+        const signature = `${enSig}||${needsZh ? zhSig : ''}`;
+        const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice.shortName}::${zhVoice?.shortName ?? ''}::${signature}`;
+        activeTrackRef.current = track;
+        activeTrackMetaRef.current = { articleId: article.id, metaKey };
+        setActiveTrackInfo(track);
+
+        const curIdx = Math.min(
+          Math.max(0, currentIndexRef.current),
+          Math.max(0, track.sentenceTimeline.length - 1)
+        );
+        const pausedResume = pausedTrackResumeRef.current;
+        const nextPosMs =
+          pausedResume &&
+          pausedResume.articleId === article.id &&
+          pausedResume.metaKey === metaKey &&
+          pausedResume.index === curIdx
+            ? Math.max(0, Math.min(pausedResume.ms, track.totalDurationMs))
+            : curIdx === 0
+            ? 0
+            : track.sentenceTimeline[curIdx]?.seekMs ?? 0;
+        setTrackPositionMs(nextPosMs);
+      });
+    }, 320);
+
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [
+    authSession,
+    activeTab,
+    isPlaying,
+    isHandsFreeQuizPlaying,
+    currentArticleId,
+    currentArticle,
+    audioMode,
+    pauseGap,
+    speechRateEn,
+    speechRateZh,
+    preferredEnVoice,
+    preferredZhVoice,
+    voiceEngine,
+    aiTtsStatus,
   ]);
 
   useEffect(() => {
@@ -2040,9 +2242,33 @@ export default function App() {
             loaded!.rateZh === speechRateZh &&
             loaded!.zhSignature === zhSig);
 
-        if (!hasLoadedEn || !hasLoadedZh) {
-          setIsPreparingArticleAudio(true);
-        }
+        const cachedEnPack = hasLoadedEn
+          ? loaded!.enSegments
+          : getCachedArticleVoicePack({
+              sentences: enTexts,
+              voice: enVoice.shortName,
+              rate: speechRateEn,
+            }) ?? null;
+        const cachedZhPack = !needsZh
+          ? null
+          : hasLoadedZh
+          ? loaded!.zhSegments
+          : getCachedArticleVoicePack({
+              sentences: zhTexts,
+              voice: zhVoice!.shortName,
+              rate: speechRateZh,
+            }) ?? null;
+
+        const signature = `${enSig}||${needsZh ? zhSig : ''}`;
+        const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice.shortName}::${zhVoice?.shortName ?? ''}::${signature}`;
+
+        const pausedResumeSnapshot = pausedTrackResumeRef.current;
+        const hasExactPausedResume = Boolean(
+          pausedResumeSnapshot &&
+            pausedResumeSnapshot.articleId === article.id &&
+            pausedResumeSnapshot.metaKey === metaKey &&
+            pausedResumeSnapshot.index === startIdx
+        );
 
         const titleClipPromise = announceTitle
           ? fetchEdgeTtsBlob({
@@ -2053,8 +2279,8 @@ export default function App() {
             }).catch(() => null)
           : Promise.resolve(null);
 
-        const enPromise = hasLoadedEn
-          ? Promise.resolve(loaded!.enSegments)
+        const enPromise = cachedEnPack
+          ? Promise.resolve(cachedEnPack)
           : fetchArticleVoicePack({
               sentences: enTexts,
               voice: enVoice.shortName,
@@ -2064,8 +2290,8 @@ export default function App() {
 
         const zhPromise = !needsZh
           ? Promise.resolve<Uint8Array[] | null>(null)
-          : hasLoadedZh
-          ? Promise.resolve(loaded!.zhSegments)
+          : cachedZhPack
+          ? Promise.resolve(cachedZhPack)
           : fetchArticleVoicePack({
               sentences: zhTexts,
               voice: zhVoice!.shortName,
@@ -2073,11 +2299,284 @@ export default function App() {
               signal: fetchCtrl.signal,
             }).then((res) => res.segments);
 
-        const [titleClip, enSegments, zhSegments] = await Promise.all([
-          titleClipPromise,
-          enPromise,
-          zhPromise,
-        ]);
+        type BatchPackResult = { enSegments: Uint8Array[]; zhSegments: Uint8Array[] | null };
+        let batchSettled: { ok: true; value: BatchPackResult } | { ok: false; err: unknown } | null =
+          cachedEnPack !== null && (!needsZh || cachedZhPack !== null)
+            ? { ok: true, value: { enSegments: cachedEnPack, zhSegments: cachedZhPack } }
+            : null;
+
+        const batchAllPromise = Promise.all([enPromise, zhPromise]).then(
+          ([enSegments, zhSegments]): BatchPackResult => {
+            const value = { enSegments, zhSegments };
+            batchSettled = { ok: true, value };
+            return value;
+          },
+          (err) => {
+            batchSettled = { ok: false, err };
+            throw err;
+          }
+        );
+        void batchAllPromise.catch(() => {});
+
+        if (!batchSettled) {
+          setIsPreparingArticleAudio(true);
+        }
+
+        if (announceTitle) {
+          const titleClip = await titleClipPromise;
+          if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) {
+            return;
+          }
+          if (titleClip?.blob) {
+            setIsPreparingArticleAudio(false);
+            const titleOutcome = await playTtsBlobOnSharedAudio(titleClip.blob, {
+              signal: fetchCtrl.signal,
+              preRollMs: AI_COLD_START_PREROLL_MS,
+            });
+            if (
+              titleOutcome === 'stopped' ||
+              fetchCtrl.signal.aborted ||
+              playSessionRef.current !== sessionId
+            ) {
+              return;
+            }
+            await waitMs(800, sessionId);
+            if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) return;
+          }
+        }
+
+        let resumeStartIdx = startIdx;
+
+        // Layer 2：若全文批次尚未完成，搶先以單句快車道秒播第 startIdx 句並無縫接軌整篇單音軌
+        if (!batchSettled && !hasExactPausedResume) {
+          const fastParts: Array<{
+            text: string;
+            voice: string;
+            rate: number;
+            cachedBytes?: Uint8Array;
+          }> = [];
+          const firstEn = enTexts[startIdx] || '';
+          const firstZh = needsZh ? zhTexts[startIdx] || '' : '';
+
+          if (audioMode === 'en_only') {
+            if (firstEn) {
+              fastParts.push({
+                text: firstEn,
+                voice: enVoice.shortName,
+                rate: speechRateEn,
+                cachedBytes: cachedEnPack?.[startIdx],
+              });
+            }
+          } else if (audioMode === 'en_zh') {
+            if (firstEn) {
+              fastParts.push({
+                text: firstEn,
+                voice: enVoice.shortName,
+                rate: speechRateEn,
+                cachedBytes: cachedEnPack?.[startIdx],
+              });
+            }
+            if (firstZh && zhVoice) {
+              fastParts.push({
+                text: firstZh,
+                voice: zhVoice.shortName,
+                rate: speechRateZh,
+                cachedBytes: cachedZhPack?.[startIdx],
+              });
+            }
+          } else {
+            if (firstZh && zhVoice) {
+              fastParts.push({
+                text: firstZh,
+                voice: zhVoice.shortName,
+                rate: speechRateZh,
+                cachedBytes: cachedZhPack?.[startIdx],
+              });
+            }
+            if (firstEn) {
+              fastParts.push({
+                text: firstEn,
+                voice: enVoice.shortName,
+                rate: speechRateEn,
+                cachedBytes: cachedEnPack?.[startIdx],
+              });
+            }
+          }
+
+          if (fastParts.length > 0) {
+            const fastCtrl = new AbortController();
+            const onAbortFast = () => fastCtrl.abort();
+            fetchCtrl.signal.addEventListener('abort', onAbortFast, { once: true });
+
+            const fetchFastBlob = async (): Promise<Blob> => {
+              const allCachedParts = fastParts.every(
+                (p) => p.cachedBytes && p.cachedBytes.byteLength > 0
+              );
+              if (allCachedParts) {
+                const blobs = fastParts.map(
+                  (p) => new Blob([p.cachedBytes!.slice().buffer], { type: 'audio/mpeg' })
+                );
+                return blobs.length === 1
+                  ? blobs[0]
+                  : stitchEdgeMp3BlobsWithSilence(blobs, BILINGUAL_INTRA_GAP_MS);
+              }
+              const missingParts = fastParts.filter(
+                (p) => !p.cachedBytes || p.cachedBytes.byteLength === 0
+              );
+              if (missingParts.length === fastParts.length) {
+                const res = await fetchMultiEdgeTtsBlob({
+                  segments: fastParts.map((p) => ({
+                    text: p.text,
+                    voice: p.voice,
+                    rate: p.rate,
+                  })),
+                  gapMs: BILINGUAL_INTRA_GAP_MS,
+                  signal: fastCtrl.signal,
+                });
+                return res.blob;
+              }
+              const fetchedSingle = await fetchEdgeTtsBlob({
+                text: missingParts[0].text,
+                voice: missingParts[0].voice,
+                rate: missingParts[0].rate,
+                signal: fastCtrl.signal,
+              });
+              const partBlobs = fastParts.map((p) =>
+                p.cachedBytes && p.cachedBytes.byteLength > 0
+                  ? new Blob([p.cachedBytes.slice().buffer], { type: 'audio/mpeg' })
+                  : fetchedSingle.blob
+              );
+              return stitchEdgeMp3BlobsWithSilence(partBlobs, BILINGUAL_INTRA_GAP_MS);
+            };
+
+            const fastLanePromise = fetchFastBlob();
+            try {
+              const winner = await Promise.race([
+                batchAllPromise.then((batch) => ({ kind: 'batch' as const, batch })),
+                fastLanePromise.then((blob) => ({ kind: 'fast' as const, blob })),
+              ]);
+
+              if (winner.kind === 'batch') {
+                fastCtrl.abort();
+              } else {
+                let fastPlayCount = 0;
+                while (playSessionRef.current === sessionId && !fetchCtrl.signal.aborted) {
+                  setIsPreparingArticleAudio(false);
+                  setAiTtsStatus('ready');
+                  currentIndexRef.current = startIdx;
+                  setCurrentIndex(startIdx);
+                  sentenceStartTimeRef.current = Date.now();
+
+                  const fastOutcome = await playTtsBlobOnSharedAudio(winner.blob, {
+                    signal: fetchCtrl.signal,
+                    preRollMs:
+                      fastPlayCount === 0
+                        ? AI_COLD_START_PREROLL_MS
+                        : AI_MID_STREAM_JUMP_PREROLL_MS,
+                  });
+                  fastPlayCount += 1;
+
+                  if (
+                    fastOutcome === 'stopped' ||
+                    playSessionRef.current !== sessionId ||
+                    fetchCtrl.signal.aborted
+                  ) {
+                    return;
+                  }
+
+                  lastAudioActiveAtRef.current = Date.now();
+                  await waitMs(pauseGapRef.current * 1000, sessionId);
+                  if (playSessionRef.current !== sessionId || fetchCtrl.signal.aborted) {
+                    return;
+                  }
+
+                  if (loopModeRef.current === 'single') {
+                    if (batchSettled) {
+                      resumeStartIdx = startIdx;
+                      break;
+                    }
+                    continue;
+                  }
+
+                  if (startIdx >= article.sentences.length - 1) {
+                    if (sleepTimerModeRef.current === 'end_of_article') {
+                      isTrackModePlayingRef.current = false;
+                      suppressPausePositionSaveRef.current = true;
+                      pausedTrackResumeRef.current = null;
+                      sleepEndAtRef.current = null;
+                      setSleepTimerMode('off');
+                      setSleepTimerRemainingSec(null);
+                      setTrackPositionMs(0);
+                      setIsPlaying(false);
+                      showToast('🌙 本篇已播完，定時暫停完成');
+                      return;
+                    }
+                    if (loopModeRef.current === 'article') {
+                      resumeStartIdx = 0;
+                      currentIndexRef.current = 0;
+                      setCurrentIndex(0);
+                      sentenceStartTimeRef.current = Date.now();
+                      break;
+                    }
+                    if (autoNextRef.current && articlesRef.current.length > 1) {
+                      const validQueue = queueIdsRef.current.filter((qid) =>
+                        articlesRef.current.some((a) => a.id === qid)
+                      );
+                      const playlist =
+                        validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
+                      const curPos = playlist.indexOf(article.id);
+                      const nextId =
+                        curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
+                      if (nextId && nextId !== article.id) {
+                        isTrackModePlayingRef.current = false;
+                        suppressPausePositionSaveRef.current = true;
+                        pausedTrackResumeRef.current = null;
+                        currentIndexRef.current = 0;
+                        setCurrentIndex(0);
+                        pendingTitleAnnounceRef.current = nextId;
+                        setCurrentArticleId(nextId);
+                        showToast('⏭️ 自動連播下一篇...');
+                      } else {
+                        isTrackModePlayingRef.current = false;
+                        suppressPausePositionSaveRef.current = true;
+                        pausedTrackResumeRef.current = null;
+                        setTrackPositionMs(0);
+                        setIsPlaying(false);
+                        showToast('🎉 待播清單全部聽讀完成！');
+                      }
+                      return;
+                    }
+
+                    isTrackModePlayingRef.current = false;
+                    suppressPausePositionSaveRef.current = true;
+                    pausedTrackResumeRef.current = null;
+                    setTrackPositionMs(0);
+                    setIsPlaying(false);
+                    showToast('🎉 本篇聽讀完成！');
+                    return;
+                  }
+
+                  resumeStartIdx = startIdx + 1;
+                  currentIndexRef.current = resumeStartIdx;
+                  setCurrentIndex(resumeStartIdx);
+                  sentenceStartTimeRef.current = Date.now();
+                  break;
+                }
+              }
+            } catch {
+              // 若單句快車道先出錯而整篇批次仍在執行，退回等候 batchAllPromise
+              fastCtrl.abort();
+            } finally {
+              fetchCtrl.signal.removeEventListener('abort', onAbortFast);
+            }
+          }
+        }
+
+        if (!batchSettled) {
+          setIsPreparingArticleAudio(true);
+        }
+
+        const { enSegments, zhSegments } = await batchAllPromise;
 
         clearActiveFetchAbort(fetchCtrl);
         if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) {
@@ -2105,26 +2604,14 @@ export default function App() {
           preRollMs: AI_COLD_START_PREROLL_MS,
         });
 
-        const signature = `${enSig}||${needsZh ? zhSig : ''}`;
-        const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice.shortName}::${zhVoice?.shortName ?? ''}::${signature}`;
-
         activeTrackRef.current = track;
         activeTrackMetaRef.current = { articleId: article.id, metaKey };
         setActiveTrackInfo(track);
         setIsPreparingArticleAudio(false);
         setAiTtsStatus('ready');
 
-        if (titleClip?.blob) {
-          await playTtsBlobOnSharedAudio(titleClip.blob, {
-            signal: fetchCtrl.signal,
-            preRollMs: AI_COLD_START_PREROLL_MS,
-          });
-          await waitMs(800, sessionId);
-          if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) return;
-        }
-
         const clampedIdx = Math.min(
-          Math.max(0, currentIndexRef.current),
+          Math.max(0, resumeStartIdx),
           Math.max(0, track.sentenceTimeline.length - 1)
         );
         const pausedResume = pausedTrackResumeRef.current;
@@ -2132,6 +2619,7 @@ export default function App() {
 
         let playFromMs = 0;
         if (
+          resumeStartIdx === startIdx &&
           pausedResume &&
           pausedResume.articleId === article.id &&
           pausedResume.metaKey === metaKey &&
@@ -2315,6 +2803,7 @@ export default function App() {
       suppressPausePositionSaveRef.current = false;
       isTrackModePlayingRef.current = false;
       setIsPreparingArticleAudio(false);
+      fetchCtrl.abort();
       stopSharedTtsAudio();
       cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
@@ -2462,12 +2951,12 @@ export default function App() {
           durationSec: track.totalDurationMs / 1000,
           positionSec: targetMs / 1000,
         });
-      } else if (isPlaying && !isPreparingArticleAudio) {
+      } else if (isPlaying) {
         setTrackPlaybackEpoch((e) => e + 1);
       }
     } else {
       pausedTrackResumeRef.current = null;
-      if (isPlaying && !isPreparingArticleAudio) {
+      if (isPlaying) {
         setTrackPlaybackEpoch((e) => e + 1);
       }
     }

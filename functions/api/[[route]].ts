@@ -1,5 +1,6 @@
 import { extractArticleParagraphsFromHtml } from '../../src/lib/articleQuality';
 import {
+  EDGE_BATCH_SENTENCE_MAX_LENGTH,
   EDGE_BATCH_WINDOW_SIZE,
   EDGE_MULTI_GAP_DEFAULT_MS,
   EDGE_TRUSTED_CLIENT_TOKEN,
@@ -8,6 +9,7 @@ import {
   buildSpeechConfigFrame,
   buildSsmlFrame,
   computeClockSkewSeconds,
+  computeEdgeBatchShardCount,
   computeEdgeBatchTimeouts,
   concatAudioChunks,
   encodeTtsBatchPacket,
@@ -18,6 +20,7 @@ import {
   orderEdgeEndpointsForLang,
   parseEdgeBinaryAudioFrame,
   parseEdgeTextHeaders,
+  splitBatchItemsIntoShards,
   type EdgeEndpointConfig,
 } from '../../src/lib/edgeTts';
 import { stitchEdgeMp3BuffersWithSilence } from '../../src/lib/mp3PreRoll';
@@ -386,6 +389,7 @@ const runEdgeWsBatchSynthesis = async (
               xmlLang: params.xmlLang,
               ratePercent: params.ratePercent,
               text: params.items[pos].text,
+              maxLength: EDGE_BATCH_SENTENCE_MAX_LENGTH,
             })
           );
         } catch (err) {
@@ -527,29 +531,54 @@ const synthesizeEdgeSpeechBatch = async (params: {
   const runOnEndpointIndex = async (endpointPos: 0 | 1): Promise<{ status: number; dateHeader: string | null }> => {
     const items = remainingItems();
     if (items.length === 0) return { status: 200, dateHeader: null };
+
     const token = generateSecMsGecV2(EDGE_TRUSTED_CLIENT_TOKEN, Date.now() / 1000, edgeClockSkewSeconds);
-    const { connId, muid } = makeIds();
-    const ordered = orderEdgeEndpointsForLang(
-      buildEdgeEndpointConfigs({ secMsGec: token, connectionId: connId, muid }),
-      params.xmlLang
+    const shardCount = computeEdgeBatchShardCount(items.length);
+    const shards = splitBatchItemsIntoShards(items, shardCount);
+
+    const shardResults = await Promise.all(
+      shards.map(async (shardItems) => {
+        const { connId, muid } = makeIds();
+        const ordered = orderEdgeEndpointsForLang(
+          buildEdgeEndpointConfigs({ secMsGec: token, connectionId: connId, muid }),
+          params.xmlLang
+        );
+        const ep = ordered[endpointPos];
+        const res = await runEdgeWsBatchSynthesis(ep, {
+          items: shardItems,
+          voiceShortName: params.voiceShortName,
+          xmlLang: params.xmlLang,
+          ratePercent: params.ratePercent,
+        });
+        return { ep, res };
+      })
     );
-    const ep = ordered[endpointPos];
-    const res = await runEdgeWsBatchSynthesis(ep, {
-      items,
-      voiceShortName: params.voiceShortName,
-      xmlLang: params.xmlLang,
-      ratePercent: params.ratePercent,
-    });
-    if (res.completed.size > 0) {
-      for (const [idx, audio] of res.completed.entries()) {
-        completedUnique.set(idx, audio);
+
+    let worstStatus = 200;
+    let firstDateHeader: string | null = null;
+    for (const { ep, res } of shardResults) {
+      if (res.completed.size > 0) {
+        for (const [idx, audio] of res.completed.entries()) {
+          completedUnique.set(idx, audio);
+        }
+        if (!upstreams.includes(ep.id)) upstreams.push(ep.id);
       }
-      if (!upstreams.includes(ep.id)) upstreams.push(ep.id);
+      if (res.status !== 200) {
+        if (worstStatus === 200 || res.status === 403) {
+          worstStatus = res.status;
+        }
+        if (!firstDateHeader && res.dateHeader) {
+          firstDateHeader = res.dateHeader;
+        }
+        lastReason = `${ep.id}: ${res.reason}`;
+      }
     }
-    if (completedUnique.size < uniqueTexts.length) {
-      lastReason = `${ep.id}: ${res.reason}`;
+
+    if (completedUnique.size < uniqueTexts.length && worstStatus === 200) {
+      const epId = shardResults[0]?.ep.id || 'batch';
+      lastReason = `${epId}: Incomplete shard (${completedUnique.size}/${uniqueTexts.length})`;
     }
-    return { status: res.status, dateHeader: res.dateHeader };
+    return { status: worstStatus, dateHeader: firstDateHeader };
   };
 
   const firstAttempt = await runOnEndpointIndex(0);

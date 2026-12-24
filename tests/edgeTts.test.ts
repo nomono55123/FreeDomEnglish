@@ -10,6 +10,7 @@ import {
   buildSpeechConfigFrame,
   buildSsmlFrame,
   computeClockSkewSeconds,
+  computeEdgeBatchShardCount,
   computeEdgeBatchTimeouts,
   concatAudioChunks,
   decodeTtsBatchPacket,
@@ -24,6 +25,7 @@ import {
   parseEdgeTextHeaders,
   sanitizeAllowedEdgeVoice,
   sanitizeTtsText,
+  splitBatchItemsIntoShards,
 } from '../src/lib/edgeTts.ts';
 
 test('generateSecMsGecV2 produces valid <16hex>-<64hex> tokens consistent within 5-minute window', () => {
@@ -213,3 +215,36 @@ test('normalizeBatchTtsRequest & computeEdgeBatchTimeouts preserve indices and s
   assert.ok(tLong.totalMs > tShort.totalMs);
   assert.ok(tLong.totalMs <= 26_000);
 });
+
+test('computeEdgeBatchShardCount & splitBatchItemsIntoShards balance parallel WebSocket shards', () => {
+  assert.equal(computeEdgeBatchShardCount(1), 1);
+  assert.equal(computeEdgeBatchShardCount(7), 1);
+  assert.equal(computeEdgeBatchShardCount(8), 2);
+  assert.equal(computeEdgeBatchShardCount(21), 2);
+  assert.equal(computeEdgeBatchShardCount(22), 3);
+  assert.equal(computeEdgeBatchShardCount(40), 3);
+
+  const items = Array.from({ length: 10 }, (_, idx) => ({ index: idx, text: `item-${idx}` }));
+  const shards = splitBatchItemsIntoShards(items, 3);
+  assert.equal(shards.length, 3);
+  assert.deepEqual(
+    shards.map((s) => s.length),
+    [4, 3, 3]
+  );
+  const flatIndices = shards.flatMap((s) => s.map((item) => item.index)).sort((a, b) => a - b);
+  assert.deepEqual(
+    flatIndices,
+    items.map((i) => i.index)
+  );
+
+  const longSsml = buildSsmlFrame({
+    requestId: 'r-long',
+    voiceShortName: 'en-GB-RyanNeural',
+    xmlLang: 'en-GB',
+    ratePercent: '+0%',
+    text: 'a'.repeat(2200),
+    maxLength: 4000,
+  });
+  assert.ok(longSsml.includes('a'.repeat(2200)));
+});
+
