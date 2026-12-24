@@ -1,5 +1,6 @@
 import { extractArticleParagraphsFromHtml } from '../../src/lib/articleQuality';
 import {
+  EDGE_BATCH_WINDOW_SIZE,
   EDGE_MULTI_GAP_DEFAULT_MS,
   EDGE_TRUSTED_CLIENT_TOKEN,
   buildEdgeEndpointConfigs,
@@ -7,8 +8,11 @@ import {
   buildSpeechConfigFrame,
   buildSsmlFrame,
   computeClockSkewSeconds,
+  computeEdgeBatchTimeouts,
   concatAudioChunks,
+  encodeTtsBatchPacket,
   generateSecMsGecV2,
+  normalizeBatchTtsRequest,
   normalizeTtsGapMs,
   normalizeTtsSegments,
   orderEdgeEndpointsForLang,
@@ -264,6 +268,319 @@ const synthesizeEdgeSpeech = async (params: {
   }
 
   return { ok: false, error: `${lastReason} | ${second.id}: ${attempt2.reason}` };
+};
+
+interface BatchSynthesisItem {
+  index: number;
+  text: string;
+}
+
+const runEdgeWsBatchSynthesis = async (
+  endpoint: EdgeEndpointConfig,
+  params: {
+    items: readonly BatchSynthesisItem[];
+    voiceShortName: string;
+    xmlLang: string;
+    ratePercent: string;
+  }
+): Promise<{
+  completed: Map<number, Uint8Array>;
+  status: number;
+  dateHeader: string | null;
+  reason: string;
+}> => {
+  const completed = new Map<number, Uint8Array>();
+  if (params.items.length === 0) {
+    return { completed, status: 200, dateHeader: null, reason: 'ok' };
+  }
+
+  const totalChars = params.items.reduce((sum, item) => sum + item.text.length, 0);
+  const timeouts = computeEdgeBatchTimeouts(params.items.length, totalChars);
+
+  const fetchCtrl = new AbortController();
+  const fetchTimer = setTimeout(() => fetchCtrl.abort(), timeouts.handshakeMs);
+  let res: Response;
+  try {
+    res = await fetch(endpoint.fetchUrl, {
+      headers: endpoint.headers,
+      signal: fetchCtrl.signal,
+    });
+  } catch (err) {
+    clearTimeout(fetchTimer);
+    return {
+      completed,
+      status: 0,
+      dateHeader: null,
+      reason: err instanceof Error ? err.message : 'Handshake fetch failed',
+    };
+  }
+  clearTimeout(fetchTimer);
+
+  const ws = (res as Response & { webSocket?: WebSocket }).webSocket;
+  if (res.status !== 101 || !ws) {
+    return {
+      completed,
+      status: res.status,
+      dateHeader: res.headers.get('date'),
+      reason: `HTTP ${res.status}`,
+    };
+  }
+
+  return await new Promise((resolve) => {
+    const reqIds = params.items.map(() => crypto.randomUUID().replace(/-/g, ''));
+    const reqIdToPos = new Map<string, number>();
+    reqIds.forEach((rid, pos) => reqIdToPos.set(rid, pos));
+    const perPosChunks: Uint8Array[][] = params.items.map(() => []);
+    const posDone = new Array<boolean>(params.items.length).fill(false);
+
+    let nextToSend = 0;
+    let inFlight = 0;
+    let settled = false;
+    let queue: Promise<void> = Promise.resolve();
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      if (totalTimer !== null) clearTimeout(totalTimer);
+      ws.removeEventListener('message', onMessage);
+      ws.removeEventListener('close', onClose);
+      ws.removeEventListener('error', onError);
+    };
+
+    const finish = (reason: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      resolve({
+        completed,
+        status: completed.size === params.items.length ? 200 : 502,
+        dateHeader: null,
+        reason,
+      });
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        finish('WebSocket batch idle timeout');
+      }, timeouts.idleMs);
+    };
+
+    const pump = () => {
+      if (settled) return;
+      while (inFlight < EDGE_BATCH_WINDOW_SIZE && nextToSend < params.items.length) {
+        const pos = nextToSend;
+        nextToSend += 1;
+        inFlight += 1;
+        try {
+          ws.send(
+            buildSsmlFrame({
+              requestId: reqIds[pos],
+              voiceShortName: params.voiceShortName,
+              xmlLang: params.xmlLang,
+              ratePercent: params.ratePercent,
+              text: params.items[pos].text,
+            })
+          );
+        } catch (err) {
+          finish(err instanceof Error ? err.message : 'WebSocket send error');
+          return;
+        }
+      }
+    };
+
+    const onMessage = (event: Event) => {
+      if (settled) return;
+      resetIdleTimer();
+      const payload = (event as MessageEvent).data;
+      queue = queue
+        .then(async () => {
+          if (settled) return;
+          if (typeof payload === 'string') {
+            const hdrs = parseEdgeTextHeaders(payload);
+            if (hdrs.Path === 'turn.end') {
+              const pos = reqIdToPos.get(hdrs['X-RequestId'] || '');
+              if (pos !== undefined && !posDone[pos]) {
+                posDone[pos] = true;
+                inFlight = Math.max(0, inFlight - 1);
+                const audio = concatAudioChunks(perPosChunks[pos]);
+                perPosChunks[pos] = [];
+                if (audio.byteLength > 0) {
+                  completed.set(params.items[pos].index, audio);
+                }
+                if (completed.size === params.items.length) {
+                  finish('ok');
+                } else if (posDone.every(Boolean)) {
+                  finish('Empty audio turn');
+                } else {
+                  pump();
+                }
+              }
+            }
+            return;
+          }
+
+          const bin = await toUint8(payload);
+          if (!bin) return;
+          const { headers, body } = parseEdgeBinaryAudioFrame(bin);
+          const pos = reqIdToPos.get(headers['X-RequestId'] || '');
+          if (headers.Path === 'audio' && pos !== undefined && body.byteLength > 0) {
+            perPosChunks[pos].push(body);
+          }
+        })
+        .catch((err) => {
+          finish(err instanceof Error ? err.message : 'Batch frame parse error');
+        });
+    };
+
+    const onClose = () => {
+      void queue.then(() => {
+        finish(
+          completed.size === params.items.length
+            ? 'ok'
+            : `WebSocket closed (${completed.size}/${params.items.length})`
+        );
+      });
+    };
+
+    const onError = () => {
+      finish(`WebSocket error (${completed.size}/${params.items.length})`);
+    };
+
+    totalTimer = setTimeout(() => {
+      finish(`WebSocket batch timeout (${completed.size}/${params.items.length})`);
+    }, timeouts.totalMs);
+    resetIdleTimer();
+
+    ws.addEventListener('message', onMessage);
+    ws.addEventListener('close', onClose);
+    ws.addEventListener('error', onError);
+
+    try {
+      ws.accept();
+      ws.send(buildSpeechConfigFrame());
+      pump();
+    } catch (err) {
+      finish(err instanceof Error ? err.message : 'WebSocket send error');
+    }
+  });
+};
+
+const synthesizeEdgeSpeechBatch = async (params: {
+  sentences: readonly string[];
+  voiceShortName: string;
+  xmlLang: string;
+  ratePercent: string;
+}): Promise<
+  | { ok: true; segments: Uint8Array[]; upstream: string }
+  | { ok: false; error: string }
+> => {
+  const uniqueTexts: string[] = [];
+  const textToUniqueIdx = new Map<string, number>();
+  const sentenceToUniqueIdx: number[] = [];
+
+  for (const text of params.sentences) {
+    if (!text) {
+      sentenceToUniqueIdx.push(-1);
+      continue;
+    }
+    let uIdx = textToUniqueIdx.get(text);
+    if (uIdx === undefined) {
+      uIdx = uniqueTexts.length;
+      uniqueTexts.push(text);
+      textToUniqueIdx.set(text, uIdx);
+    }
+    sentenceToUniqueIdx.push(uIdx);
+  }
+
+  const completedUnique = new Map<number, Uint8Array>();
+  const upstreams: string[] = [];
+  let lastReason = 'Batch synthesis failed';
+
+  const makeIds = () => {
+    const connId = crypto.randomUUID().replace(/-/g, '');
+    const muidBytes = new Uint8Array(16);
+    crypto.getRandomValues(muidBytes);
+    const muid = Array.from(muidBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+    return { connId, muid };
+  };
+
+  const remainingItems = (): BatchSynthesisItem[] => {
+    const out: BatchSynthesisItem[] = [];
+    for (let i = 0; i < uniqueTexts.length; i += 1) {
+      if (!completedUnique.has(i)) {
+        out.push({ index: i, text: uniqueTexts[i] });
+      }
+    }
+    return out;
+  };
+
+  const runOnEndpointIndex = async (endpointPos: 0 | 1): Promise<{ status: number; dateHeader: string | null }> => {
+    const items = remainingItems();
+    if (items.length === 0) return { status: 200, dateHeader: null };
+    const token = generateSecMsGecV2(EDGE_TRUSTED_CLIENT_TOKEN, Date.now() / 1000, edgeClockSkewSeconds);
+    const { connId, muid } = makeIds();
+    const ordered = orderEdgeEndpointsForLang(
+      buildEdgeEndpointConfigs({ secMsGec: token, connectionId: connId, muid }),
+      params.xmlLang
+    );
+    const ep = ordered[endpointPos];
+    const res = await runEdgeWsBatchSynthesis(ep, {
+      items,
+      voiceShortName: params.voiceShortName,
+      xmlLang: params.xmlLang,
+      ratePercent: params.ratePercent,
+    });
+    if (res.completed.size > 0) {
+      for (const [idx, audio] of res.completed.entries()) {
+        completedUnique.set(idx, audio);
+      }
+      if (!upstreams.includes(ep.id)) upstreams.push(ep.id);
+    }
+    if (completedUnique.size < uniqueTexts.length) {
+      lastReason = `${ep.id}: ${res.reason}`;
+    }
+    return { status: res.status, dateHeader: res.dateHeader };
+  };
+
+  const firstAttempt = await runOnEndpointIndex(0);
+  if (completedUnique.size < uniqueTexts.length && firstAttempt.status === 403 && firstAttempt.dateHeader) {
+    const skew = computeClockSkewSeconds(firstAttempt.dateHeader);
+    if (skew !== null) {
+      edgeClockSkewSeconds = skew;
+      await runOnEndpointIndex(0);
+    }
+  }
+
+  if (completedUnique.size < uniqueTexts.length) {
+    await runOnEndpointIndex(1);
+  }
+
+  if (completedUnique.size < uniqueTexts.length && completedUnique.size > 0) {
+    await runOnEndpointIndex(0);
+  }
+
+  if (completedUnique.size < uniqueTexts.length) {
+    return { ok: false, error: lastReason };
+  }
+
+  const segments = sentenceToUniqueIdx.map((uIdx) =>
+    uIdx >= 0 ? completedUnique.get(uIdx)! : new Uint8Array(0)
+  );
+  return {
+    ok: true,
+    segments,
+    upstream: upstreams.join('+') || 'batch',
+  };
 };
 
 const corsHeaders = {
@@ -555,6 +872,91 @@ export const onRequest = async (context: {
       return jsonRes({ ok: true, translations: results });
     } catch (err: any) {
       return jsonRes({ ok: false, error: err?.message || 'Translate failed' }, 500);
+    }
+  }
+
+  // 3.4. 全文單語批次 Edge Neural TTS (/api/tts-batch) — 單一 WebSocket 管線化多 Turn 複用 + ETB1 二進位封包
+  if (pathname === '/api/tts-batch' || pathname.startsWith('/api/tts-batch/')) {
+    if (request.method !== 'POST') {
+      return jsonRes({ ok: false, error: 'Method not allowed' }, 405);
+    }
+    try {
+      const body = await request.json().catch(() => null);
+      const batchReq = normalizeBatchTtsRequest(body);
+      if (!batchReq) {
+        return jsonRes({ ok: false, error: 'Empty sentences' }, 400);
+      }
+
+      const edgeCache =
+        typeof caches !== 'undefined'
+          ? (caches as unknown as { default?: Cache }).default
+          : undefined;
+
+      const buildBatchCacheReq = async (cacheInput: string): Promise<Request> => {
+        const digestBuf = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(cacheInput)
+        );
+        const hash = Array.from(new Uint8Array(digestBuf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        return new Request(`https://hydrogen-tts-cache.local/v1/batch-${hash}.etb1`, {
+          method: 'GET',
+        });
+      };
+
+      const cacheReq = await buildBatchCacheReq(batchReq.cacheInput);
+      if (edgeCache) {
+        const cached = await edgeCache.match(cacheReq);
+        if (cached) {
+          const hitHeaders = new Headers(cached.headers);
+          hitHeaders.set('Access-Control-Allow-Origin', '*');
+          hitHeaders.set('X-Hydrogen-TTS-Cache', 'HIT');
+          hitHeaders.set('X-Hydrogen-TTS-Items', String(batchReq.sentences.length));
+          return new Response(cached.body, {
+            status: 200,
+            headers: hitHeaders,
+          });
+        }
+      }
+
+      const synthResult = await synthesizeEdgeSpeechBatch({
+        sentences: batchReq.sentences,
+        voiceShortName: batchReq.shortName,
+        xmlLang: batchReq.xmlLang,
+        ratePercent: batchReq.ratePercent,
+      });
+
+      if (!synthResult.ok) {
+        return jsonRes({ ok: false, error: synthResult.error }, 502);
+      }
+
+      const packet = encodeTtsBatchPacket(synthResult.segments);
+      const headers = {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(packet.byteLength),
+        'Cache-Control': 'public, max-age=86400, s-maxage=604800',
+        'Access-Control-Allow-Origin': '*',
+        'X-Hydrogen-TTS-Cache': 'MISS',
+        'X-Hydrogen-TTS-Upstream': synthResult.upstream,
+        'X-Hydrogen-TTS-Items': String(batchReq.sentences.length),
+      };
+
+      if (edgeCache) {
+        const cacheRes = new Response(packet.slice().buffer, { status: 200, headers });
+        if (context.waitUntil) {
+          context.waitUntil(edgeCache.put(cacheReq, cacheRes).catch(() => {}));
+        } else {
+          await edgeCache.put(cacheReq, cacheRes).catch(() => {});
+        }
+      }
+
+      return new Response(packet.slice().buffer, {
+        status: 200,
+        headers,
+      });
+    } catch (err: any) {
+      return jsonRes({ ok: false, error: err?.message || 'TTS batch proxy error' }, 502);
     }
   }
 

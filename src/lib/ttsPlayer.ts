@@ -5,12 +5,18 @@
 // - 80 筆 LRU 記憶體 MP3 Blob 快取 + 進行中請求去重 + 背景預載下一句
 // - 單次請求 4.5s 超時 + 連續失敗 2 次開啟 60s 熔斷冷卻（自動無痛切換本機語音）
 
-import { formatEdgeRatePercent, sanitizeTtsText } from './edgeTts.ts';
+import {
+  EDGE_BATCH_SENTENCE_MAX_LENGTH,
+  decodeTtsBatchPacket,
+  formatEdgeRatePercent,
+  sanitizeTtsText,
+} from './edgeTts.ts';
 import {
   BILINGUAL_INTRA_GAP_MS,
   buildKeepAliveWavDataUrl,
   prependMp3SilenceToBlob,
   stitchEdgeMp3BlobsWithSilence,
+  type FullArticleMp3Track,
 } from './mp3PreRoll.ts';
 import { registerAudioChannelPrimer } from './speechWarmup.ts';
 
@@ -18,6 +24,8 @@ export const TTS_REQUEST_TIMEOUT_MS = 10_000;
 export const TTS_FAILURE_THRESHOLD = 2;
 export const TTS_COOLDOWN_MS = 60_000;
 export const TTS_CLIENT_CACHE_MAX = 80;
+export const TTS_VOICE_PACK_CACHE_MAX = 20;
+export const TTS_BATCH_CHUNK_SIZE = 40;
 
 export type TtsFetchPriority = 'high' | 'low';
 
@@ -192,6 +200,8 @@ export interface AudioElementLike {
   volume: number;
   paused: boolean;
   currentTime: number;
+  duration?: number;
+  readyState?: number;
   loop?: boolean;
   playsInline?: boolean;
   preload?: string;
@@ -200,6 +210,8 @@ export interface AudioElementLike {
   pause: () => void;
   onended: (() => void) | null;
   onerror: (() => void) | null;
+  ontimeupdate?: (() => void) | null;
+  onloadedmetadata?: (() => void) | null;
 }
 
 let cachedSilentWavUrl: string | null = null;
@@ -256,10 +268,54 @@ export function buildTtsCacheKey(text: string, voice: string, rate: number): str
   return `${voice}::${ratePercent}::${cleanText}`;
 }
 
+export class TtsVoicePackLruCache {
+  private readonly maxEntries: number;
+  private readonly map = new Map<string, Uint8Array[]>();
+
+  constructor(maxEntries = TTS_VOICE_PACK_CACHE_MAX) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  get(key: string): Uint8Array[] | undefined {
+    const val = this.map.get(key);
+    if (!val) return undefined;
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: string, segments: Uint8Array[]): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey);
+      }
+    }
+    this.map.set(key, segments);
+  }
+
+  has(key: string): boolean {
+    return this.map.has(key);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
 const clientCache = new TtsBlobLruCache(TTS_CLIENT_CACHE_MAX);
+const voicePackCache = new TtsVoicePackLruCache(TTS_VOICE_PACK_CACHE_MAX);
 const inFlightFetches = new Map<string, Promise<Blob>>();
+const inFlightVoicePacks = new Map<string, Promise<Uint8Array[]>>();
 const defaultBreaker = new TtsCircuitBreaker();
 const defaultFetchQueue = new TtsFetchQueue(1);
+const defaultBatchQueue = new TtsFetchQueue(2);
 
 let sharedAudioEl: AudioElementLike | null = null;
 let sharedAudioUnlocked = false;
@@ -269,6 +325,8 @@ let keepAliveAudioActive = false;
 let keepAliveStartedAt = 0;
 let isPlayingRealTtsAudio = false;
 let activePlayStopper: ((stoppedByCaller: boolean) => void) | null = null;
+let activeTrackSeeker: ((targetMs: number) => void) | null = null;
+let activeTrackAudioEl: AudioElementLike | null = null;
 let activeObjectUrl: string | null = null;
 let activeFetchAbort: AbortController | null = null;
 let activePlaybackToken = 0;
@@ -870,6 +928,8 @@ export async function playTtsBlobOnSharedAudio(
   // 先清除舊事件再停舊音檔、換新 src，避免前一個靜音解鎖檔在換源同刻觸發殘留 onended 誤跳下一句
   el.onended = null;
   el.onerror = null;
+  if ('ontimeupdate' in el) el.ontimeupdate = null;
+  if ('onloadedmetadata' in el) el.onloadedmetadata = null;
 
   const makeUrl =
     options?.createObjectUrl ??
@@ -890,6 +950,8 @@ export async function playTtsBlobOnSharedAudio(
       if (activePlaybackToken === myToken) {
         el.onended = null;
         el.onerror = null;
+        if ('ontimeupdate' in el) el.ontimeupdate = null;
+        if ('onloadedmetadata' in el) el.onloadedmetadata = null;
         isPlayingRealTtsAudio = false;
       }
       options?.signal?.removeEventListener('abort', onAbort);
@@ -966,6 +1028,454 @@ export async function playTtsBlobOnSharedAudio(
           }
           reject(err instanceof Error ? err : new Error(String(err)));
         });
+      }
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        if (!options?.createObjectUrl) {
+          revokeActiveObjectUrl();
+        }
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  });
+}
+
+export function buildArticleVoicePackKey(
+  sentences: readonly string[],
+  voice: string,
+  rate: number
+): string {
+  const cleanSentences = sentences.map((s) =>
+    sanitizeTtsText(s, EDGE_BATCH_SENTENCE_MAX_LENGTH)
+  );
+  const ratePercent = formatEdgeRatePercent(rate);
+  return `${voice}::${ratePercent}::${cleanSentences.length}::${cleanSentences.join('\u001f')}`;
+}
+
+export async function fetchArticleVoicePack(options: {
+  sentences: readonly string[];
+  voice: string;
+  rate: number;
+  fetchImpl?: typeof fetch;
+  packCache?: TtsVoicePackLruCache;
+  breaker?: TtsCircuitBreaker;
+  inFlightMap?: Map<string, Promise<Uint8Array[]>>;
+  queue?: TtsFetchQueue;
+  timeoutMs?: number;
+  nowMs?: number;
+  signal?: AbortSignal;
+  chunkSize?: number;
+}): Promise<{ segments: Uint8Array[]; fromCache: boolean }> {
+  const cleanSentences = options.sentences.map((s) =>
+    sanitizeTtsText(s, EDGE_BATCH_SENTENCE_MAX_LENGTH)
+  );
+  if (cleanSentences.length === 0 || cleanSentences.every((s) => s.length === 0)) {
+    return {
+      segments: cleanSentences.map(() => new Uint8Array(0)),
+      fromCache: true,
+    };
+  }
+
+  const cache = options.packCache ?? voicePackCache;
+  const breaker = options.breaker ?? defaultBreaker;
+  const inFlight = options.inFlightMap ?? inFlightVoicePacks;
+  const queue = options.queue ?? defaultBatchQueue;
+  const nowMs = options.nowMs ?? Date.now();
+  const key = buildArticleVoicePackKey(cleanSentences, options.voice, options.rate);
+
+  const cached = cache.get(key);
+  if (cached) {
+    return { segments: cached, fromCache: true };
+  }
+
+  if (!breaker.canAttempt(nowMs)) {
+    throw new TtsFetchError('AI TTS circuit breaker cooldown active', false);
+  }
+
+  const fetchFn = options.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : null);
+  if (!fetchFn) {
+    throw new TtsFetchError('Fetch unavailable', true);
+  }
+
+  const ratePercent = formatEdgeRatePercent(options.rate);
+  const chunkLimit = Math.max(1, options.chunkSize ?? TTS_BATCH_CHUNK_SIZE);
+
+  let sharedPromise = inFlight.get(key);
+  if (!sharedPromise) {
+    sharedPromise = (async () => {
+      try {
+        return await queue.enqueue(
+          'high',
+          async () => {
+            const alreadyCached = cache.get(key);
+            if (alreadyCached) {
+              return alreadyCached;
+            }
+
+            const chunks: string[][] = [];
+            for (let i = 0; i < cleanSentences.length; i += chunkLimit) {
+              chunks.push(cleanSentences.slice(i, i + chunkLimit));
+            }
+
+            const allSegments: Uint8Array[] = [];
+            for (const chunkSentences of chunks) {
+              if (chunkSentences.every((s) => s.length === 0)) {
+                for (let k = 0; k < chunkSentences.length; k += 1) {
+                  allSegments.push(new Uint8Array(0));
+                }
+                continue;
+              }
+
+              const chunkTimeoutMs =
+                options.timeoutMs ??
+                Math.min(28_000, Math.max(12_000, 6000 + chunkSentences.length * 500));
+
+              let chunkResult: Uint8Array[] | null = null;
+              let lastErr: Error | null = null;
+
+              for (let attempt = 1; attempt <= 2; attempt += 1) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), chunkTimeoutMs);
+                try {
+                  const res = await fetchFn('/api/tts-batch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      sentences: chunkSentences,
+                      voice: options.voice,
+                      rate: ratePercent,
+                    }),
+                    signal: controller.signal,
+                  });
+                  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+                  if (!res.ok) {
+                    const tripFast = res.status === 404 || contentType.includes('text/html');
+                    if (tripFast) {
+                      breaker.recordFailure(Date.now(), true);
+                    } else if (attempt === 2) {
+                      breaker.recordFailure(Date.now(), false);
+                    }
+                    const err = new TtsFetchError(`TTS batch HTTP ${res.status}`, tripFast);
+                    if (tripFast || attempt >= 2) {
+                      throw err;
+                    }
+                    lastErr = err;
+                    await new Promise((r) => setTimeout(r, 150));
+                    continue;
+                  }
+                  if (contentType.includes('text/html')) {
+                    breaker.recordFailure(Date.now(), true);
+                    throw new TtsFetchError(`Unexpected TTS batch content-type: ${contentType}`, true);
+                  }
+                  const buf = new Uint8Array(await res.arrayBuffer());
+                  const decoded = decodeTtsBatchPacket(buf);
+                  if (decoded.length !== chunkSentences.length) {
+                    throw new TtsFetchError('TTS batch item count mismatch', false);
+                  }
+                  chunkResult = decoded;
+                  breaker.recordSuccess();
+                  break;
+                } catch (err) {
+                  if (err instanceof TtsFetchError) {
+                    if (err.shouldTripImmediately || attempt >= 2) {
+                      throw err;
+                    }
+                    lastErr = err;
+                  } else {
+                    if (attempt === 2) {
+                      breaker.recordFailure(Date.now(), false);
+                    }
+                    const wrapped = new TtsFetchError(
+                      err instanceof Error ? err.message : 'TTS batch fetch failed',
+                      false
+                    );
+                    if (attempt >= 2) {
+                      throw wrapped;
+                    }
+                    lastErr = wrapped;
+                  }
+                  await new Promise((r) => setTimeout(r, 150));
+                } finally {
+                  clearTimeout(timer);
+                }
+              }
+
+              if (!chunkResult) {
+                throw lastErr ?? new TtsFetchError('TTS batch fetch failed', false);
+              }
+              allSegments.push(...chunkResult);
+            }
+
+            cache.set(key, allSegments);
+            return allSegments;
+          },
+          options.signal
+        );
+      } finally {
+        inFlight.delete(key);
+      }
+    })();
+    inFlight.set(key, sharedPromise);
+  }
+
+  if (!options.signal) {
+    const segments = await sharedPromise;
+    return { segments, fromCache: false };
+  }
+  if (options.signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  const segments = await new Promise<Uint8Array[]>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    sharedPromise.then(
+      (segs) => {
+        options.signal?.removeEventListener('abort', onAbort);
+        resolve(segs);
+      },
+      (err) => {
+        options.signal?.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+
+  return { segments, fromCache: false };
+}
+
+export function seekSharedTtsAudioMs(targetMs: number): boolean {
+  const safeSec = Math.max(0, (Number.isFinite(targetMs) ? targetMs : 0) / 1000);
+  if (activeTrackSeeker) {
+    activeTrackSeeker(targetMs);
+    return true;
+  }
+  const el = activeTrackAudioEl ?? sharedAudioEl;
+  if (!el || !isPlayingRealTtsAudio) return false;
+  try {
+    el.currentTime = safeSec;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getSharedTtsAudioTimeMs(): number {
+  const el = activeTrackAudioEl ?? sharedAudioEl;
+  if (!el || !Number.isFinite(el.currentTime)) return 0;
+  return Math.max(0, el.currentTime * 1000);
+}
+
+export async function playArticleTrackOnSharedAudio(
+  track: FullArticleMp3Track,
+  options?: {
+    startMs?: number;
+    audio?: AudioElementLike | null;
+    signal?: AbortSignal;
+    createObjectUrl?: (b: Blob) => string;
+    onPlaybackStarted?: () => void;
+    onTimeUpdate?: (timeMs: number) => void;
+  }
+): Promise<'ended' | 'stopped'> {
+  const el = options?.audio ?? getSharedAudioElement();
+  if (!el) {
+    throw new Error('HTMLAudioElement unavailable');
+  }
+  if (options?.signal?.aborted) {
+    return 'stopped';
+  }
+  if (activePlayStopper) {
+    activePlayStopper(true);
+    activePlayStopper = null;
+  }
+
+  const myToken = ++activePlaybackToken;
+
+  el.onended = null;
+  el.onerror = null;
+  el.ontimeupdate = null;
+  el.onloadedmetadata = null;
+
+  const makeUrl =
+    options?.createObjectUrl ??
+    ((b: Blob) => {
+      if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        throw new Error('URL.createObjectURL unavailable');
+      }
+      return URL.createObjectURL(b);
+    });
+
+  const objUrl = makeUrl(track.blob);
+  activeObjectUrl = objUrl;
+
+  return await new Promise<'ended' | 'stopped'>((resolve, reject) => {
+    let settled = false;
+    let startedNotified = false;
+    const requestedStartMs = Math.max(0, options?.startMs ?? 0);
+    let pendingSeekSec: number | null = requestedStartMs > 0 ? requestedStartMs / 1000 : null;
+
+    const applySeekSec = (sec: number) => {
+      pendingSeekSec = sec;
+      try {
+        el.currentTime = sec;
+        if (typeof el.readyState !== 'number' || el.readyState >= 1) {
+          pendingSeekSec = null;
+        }
+      } catch {
+        // Defer until loadedmetadata fires
+      }
+    };
+
+    const cleanup = () => {
+      if (activePlaybackToken === myToken) {
+        el.onended = null;
+        el.onerror = null;
+        el.ontimeupdate = null;
+        el.onloadedmetadata = null;
+        isPlayingRealTtsAudio = false;
+        activeTrackSeeker = null;
+        activeTrackAudioEl = null;
+      }
+      options?.signal?.removeEventListener('abort', onAbort);
+      if (activePlayStopper === stopPlayback) {
+        activePlayStopper = null;
+      }
+    };
+
+    const stopPlayback = (stoppedByCaller: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        el.pause();
+        el.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      if (!options?.createObjectUrl) {
+        revokeActiveObjectUrl();
+      }
+      if (stoppedByCaller) {
+        resolve('stopped');
+      } else {
+        reject(new Error('Audio playback failed'));
+      }
+    };
+
+    const onAbort = () => stopPlayback(true);
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    activePlayStopper = stopPlayback;
+    activeTrackAudioEl = el;
+    activeTrackSeeker = (targetMs: number) => {
+      if (settled || activePlaybackToken !== myToken) return;
+      const sec = Math.max(0, targetMs) / 1000;
+      applySeekSec(sec);
+    };
+    isPlayingRealTtsAudio = true;
+
+    try {
+      el.src = objUrl;
+      el.volume = 1;
+      if (pendingSeekSec !== null) {
+        applySeekSec(pendingSeekSec);
+      } else {
+        el.currentTime = 0;
+      }
+
+      el.onloadedmetadata = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        if (pendingSeekSec !== null) {
+          const target = pendingSeekSec;
+          pendingSeekSec = null;
+          try {
+            el.currentTime = target;
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      el.ontimeupdate = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        if (pendingSeekSec !== null) {
+          const hasMetadata = typeof el.readyState !== 'number' || el.readyState >= 1;
+          if (hasMetadata && Math.abs((el.currentTime || 0) - pendingSeekSec) < 0.25) {
+            pendingSeekSec = null;
+          } else {
+            return;
+          }
+        }
+        options?.onTimeUpdate?.(Math.max(0, (el.currentTime || 0) * 1000));
+      };
+
+      el.onended = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        settled = true;
+        cleanup();
+        if (!options?.createObjectUrl) {
+          revokeActiveObjectUrl();
+        }
+        resolve('ended');
+      };
+
+      el.onerror = () => {
+        if (settled || activePlaybackToken !== myToken) return;
+        stopPlayback(false);
+      };
+
+      const notifyStarted = () => {
+        if (!startedNotified && !settled && activePlaybackToken === myToken) {
+          startedNotified = true;
+          options?.onPlaybackStarted?.();
+        }
+      };
+
+      const playRes = el.play();
+      if (playRes && typeof (playRes as Promise<void>).then === 'function') {
+        void (playRes as Promise<void>).then(
+          () => {
+            if (!settled && activePlaybackToken === myToken && pendingSeekSec !== null) {
+              const target = pendingSeekSec;
+              const hasMetadata = typeof el.readyState !== 'number' || el.readyState >= 1;
+              if (el.currentTime < 0.2 && target >= 0.2) {
+                try {
+                  el.currentTime = target;
+                  if (hasMetadata) pendingSeekSec = null;
+                } catch {
+                  // wait for loadedmetadata
+                }
+              } else if (hasMetadata) {
+                pendingSeekSec = null;
+              }
+            }
+            notifyStarted();
+          },
+          (err) => {
+            if (settled) return;
+            if (activePlaybackToken !== myToken) {
+              settled = true;
+              cleanup();
+              resolve('stopped');
+              return;
+            }
+            settled = true;
+            cleanup();
+            try {
+              el.pause();
+            } catch {
+              // ignore
+            }
+            if (!options?.createObjectUrl) {
+              revokeActiveObjectUrl();
+            }
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        );
+      } else {
+        notifyStarted();
       }
     } catch (err) {
       if (!settled) {

@@ -201,3 +201,176 @@ export function buildKeepAliveWavDataUrl(): string {
   cachedKeepAliveWavUrl = `data:audio/wav;base64,${base64}`;
   return cachedKeepAliveWavUrl;
 }
+
+export type ArticleTrackAudioMode = 'en_only' | 'en_zh' | 'zh_en';
+
+export interface SentenceTimelineEntry {
+  index: number;
+  startMs: number;
+  seekMs: number;
+  speechEndMs: number;
+  endMs: number;
+}
+
+export interface FullArticleMp3Track {
+  blob: Blob;
+  totalDurationMs: number;
+  preRollMs: number;
+  sentenceTimeline: SentenceTimelineEntry[];
+}
+
+export function computeEdgeMp3DurationMs(byteLength: number): number {
+  if (!Number.isFinite(byteLength) || byteLength <= 0) return 0;
+  return Math.round((byteLength / MP3_24KHZ_48KBPS_FRAME_BYTES) * MP3_24KHZ_48KBPS_FRAME_MS);
+}
+
+export function formatTrackTimeMmSs(ms: number): string {
+  const safeSec = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 1000));
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function buildFullArticleMp3Track(options: {
+  mode: ArticleTrackAudioMode;
+  enSegments: readonly Uint8Array[];
+  zhSegments?: readonly Uint8Array[];
+  pauseGapMs?: number;
+  intraGapMs?: number;
+  preRollMs?: number;
+}): FullArticleMp3Track {
+  const { mode, enSegments, zhSegments = [] } = options;
+  const count =
+    mode === 'en_only' ? enSegments.length : Math.max(enSegments.length, zhSegments.length);
+
+  if (count === 0) {
+    return {
+      blob: new Blob([], { type: 'audio/mpeg' }),
+      totalDurationMs: 0,
+      preRollMs: 0,
+      sentenceTimeline: [],
+    };
+  }
+
+  const nonEmptySamples: Uint8Array[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const enPart = enSegments[i];
+    if (enPart && enPart.byteLength > 0) nonEmptySamples.push(enPart);
+    if (mode !== 'en_only') {
+      const zhPart = zhSegments[i];
+      if (zhPart && zhPart.byteLength > 0) nonEmptySamples.push(zhPart);
+    }
+  }
+
+  const canInsertSilence =
+    nonEmptySamples.length > 0 && nonEmptySamples.every((buf) => isEdge24k48kMonoMp3(buf));
+
+  const pauseGapMs =
+    typeof options.pauseGapMs === 'number' && Number.isFinite(options.pauseGapMs)
+      ? Math.max(0, Math.min(4000, options.pauseGapMs))
+      : 900;
+  const intraGapMs =
+    typeof options.intraGapMs === 'number' && Number.isFinite(options.intraGapMs)
+      ? Math.max(0, Math.min(2000, options.intraGapMs))
+      : BILINGUAL_INTRA_GAP_MS;
+  const preRollRequestedMs =
+    typeof options.preRollMs === 'number' && Number.isFinite(options.preRollMs)
+      ? Math.max(0, options.preRollMs)
+      : AI_COLD_START_PREROLL_MS;
+
+  const preRollFrames =
+    canInsertSilence && preRollRequestedMs > 0
+      ? buildSilentMp3Frames(preRollRequestedMs)
+      : new Uint8Array(0);
+  const intraGapFrames =
+    canInsertSilence && intraGapMs > 0 ? buildSilentMp3Frames(intraGapMs) : new Uint8Array(0);
+  const pauseGapFrames =
+    canInsertSilence && pauseGapMs > 0 ? buildSilentMp3Frames(pauseGapMs) : new Uint8Array(0);
+
+  const preRollActualMs = computeEdgeMp3DurationMs(preRollFrames.byteLength);
+  const intraGapActualMs = computeEdgeMp3DurationMs(intraGapFrames.byteLength);
+  const pauseGapActualMs = computeEdgeMp3DurationMs(pauseGapFrames.byteLength);
+
+  const blobParts: BlobPart[] = [];
+  let cursorMs = 0;
+  if (preRollFrames.byteLength > 0) {
+    blobParts.push(preRollFrames.slice().buffer);
+    cursorMs += preRollActualMs;
+  }
+
+  const timeline: SentenceTimelineEntry[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const enPart = enSegments[i];
+    const zhPart = zhSegments[i];
+    const orderedParts: Uint8Array[] = [];
+    if (mode === 'en_only') {
+      if (enPart && enPart.byteLength > 0) orderedParts.push(enPart);
+    } else if (mode === 'en_zh') {
+      if (enPart && enPart.byteLength > 0) orderedParts.push(enPart);
+      if (zhPart && zhPart.byteLength > 0) orderedParts.push(zhPart);
+    } else {
+      if (zhPart && zhPart.byteLength > 0) orderedParts.push(zhPart);
+      if (enPart && enPart.byteLength > 0) orderedParts.push(enPart);
+    }
+
+    const startMs = i === 0 ? 0 : cursorMs;
+    const seekMs = cursorMs;
+
+    for (let p = 0; p < orderedParts.length; p += 1) {
+      if (p > 0 && intraGapFrames.byteLength > 0) {
+        blobParts.push(intraGapFrames.slice().buffer);
+        cursorMs += intraGapActualMs;
+      }
+      const part = orderedParts[p];
+      blobParts.push(part.slice().buffer);
+      cursorMs += computeEdgeMp3DurationMs(part.byteLength);
+    }
+
+    const speechEndMs = cursorMs;
+    if (i < count - 1 && pauseGapFrames.byteLength > 0 && orderedParts.length > 0) {
+      blobParts.push(pauseGapFrames.slice().buffer);
+      cursorMs += pauseGapActualMs;
+    }
+    const endMs = cursorMs;
+
+    timeline.push({
+      index: i,
+      startMs,
+      seekMs,
+      speechEndMs,
+      endMs,
+    });
+  }
+
+  return {
+    blob: new Blob(blobParts, { type: 'audio/mpeg' }),
+    totalDurationMs: cursorMs,
+    preRollMs: preRollActualMs,
+    sentenceTimeline: timeline,
+  };
+}
+
+export function findSentenceIndexAtTimeMs(
+  timeline: readonly SentenceTimelineEntry[],
+  timeMs: number
+): number {
+  if (timeline.length === 0) return 0;
+  if (!Number.isFinite(timeMs) || timeMs <= timeline[0].startMs) return 0;
+  const last = timeline[timeline.length - 1];
+  if (timeMs >= last.endMs) return timeline.length - 1;
+
+  for (let i = 0; i < timeline.length; i += 1) {
+    const entry = timeline[i];
+    if (timeMs >= entry.startMs && timeMs < entry.endMs) {
+      return entry.index;
+    }
+  }
+  // Fallback for zero-duration boundary gaps
+  let matched = 0;
+  for (let i = 0; i < timeline.length; i += 1) {
+    if (timeline[i].startMs <= timeMs) {
+      matched = timeline[i].index;
+    }
+  }
+  return matched;
+}

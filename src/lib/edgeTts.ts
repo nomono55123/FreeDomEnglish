@@ -335,7 +335,7 @@ export function formatEdgeRatePercent(rawRate: string | number | null | undefine
   return '+0%';
 }
 
-export function sanitizeTtsText(rawText: string): string {
+export function sanitizeTtsText(rawText: string, maxLength = EDGE_MAX_TEXT_LENGTH): string {
   let cleaned = '';
   for (let i = 0; i < rawText.length; i += 1) {
     const code = rawText.charCodeAt(i);
@@ -351,7 +351,7 @@ export function sanitizeTtsText(rawText: string): string {
       cleaned += rawText[i];
     }
   }
-  return cleaned.replace(/\s+/g, ' ').trim().slice(0, EDGE_MAX_TEXT_LENGTH);
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
 
 export function escapeXmlText(text: string): string {
@@ -579,4 +579,134 @@ export function orderEdgeEndpointsForLang(
     return [...secondary, ...rest];
   }
   return [...endpoints];
+}
+
+export const EDGE_BATCH_MAX_ITEMS = 80;
+export const EDGE_BATCH_SENTENCE_MAX_LENGTH = 4000;
+export const EDGE_BATCH_WINDOW_SIZE = 8;
+
+const ETB1_MAGIC_0 = 0x45; // 'E'
+const ETB1_MAGIC_1 = 0x54; // 'T'
+const ETB1_MAGIC_2 = 0x42; // 'B'
+const ETB1_MAGIC_3 = 0x31; // '1'
+
+/**
+ * 編碼單語全文批次封包：[4B 'ETB1'][4B count][count * 4B byteLengths][concatenated MP3 bytes]
+ */
+export function encodeTtsBatchPacket(segments: readonly Uint8Array[]): Uint8Array {
+  const count = segments.length;
+  const headerBytes = 8 + count * 4;
+  let audioBytes = 0;
+  for (const seg of segments) {
+    audioBytes += seg.byteLength;
+  }
+  const out = new Uint8Array(headerBytes + audioBytes);
+  out[0] = ETB1_MAGIC_0;
+  out[1] = ETB1_MAGIC_1;
+  out[2] = ETB1_MAGIC_2;
+  out[3] = ETB1_MAGIC_3;
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(4, count, true);
+
+  let dataOffset = headerBytes;
+  for (let i = 0; i < count; i += 1) {
+    const seg = segments[i];
+    view.setUint32(8 + i * 4, seg.byteLength, true);
+    if (seg.byteLength > 0) {
+      out.set(seg, dataOffset);
+      dataOffset += seg.byteLength;
+    }
+  }
+  return out;
+}
+
+export function decodeTtsBatchPacket(packet: Uint8Array): Uint8Array[] {
+  if (packet.byteLength < 8) {
+    throw new Error('TTS batch packet too short');
+  }
+  if (
+    packet[0] !== ETB1_MAGIC_0 ||
+    packet[1] !== ETB1_MAGIC_1 ||
+    packet[2] !== ETB1_MAGIC_2 ||
+    packet[3] !== ETB1_MAGIC_3
+  ) {
+    throw new Error('Invalid TTS batch packet header');
+  }
+  const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+  const count = view.getUint32(4, true);
+  if (count > EDGE_BATCH_MAX_ITEMS) {
+    throw new Error(`TTS batch count exceeds limit: ${count}`);
+  }
+  const headerBytes = 8 + count * 4;
+  if (packet.byteLength < headerBytes) {
+    throw new Error('TTS batch packet header truncated');
+  }
+  const segments: Uint8Array[] = [];
+  let dataOffset = headerBytes;
+  for (let i = 0; i < count; i += 1) {
+    const len = view.getUint32(8 + i * 4, true);
+    if (dataOffset + len > packet.byteLength) {
+      throw new Error('TTS batch segment truncated');
+    }
+    segments.push(packet.slice(dataOffset, dataOffset + len));
+    dataOffset += len;
+  }
+  return segments;
+}
+
+export interface NormalizedBatchTtsRequest {
+  shortName: string;
+  xmlLang: string;
+  ratePercent: string;
+  sentences: string[];
+  totalChars: number;
+  cacheInput: string;
+}
+
+export function normalizeBatchTtsRequest(raw: unknown): NormalizedBatchTtsRequest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = raw as {
+    sentences?: unknown;
+    voice?: unknown;
+    rate?: unknown;
+  };
+  if (!Array.isArray(body.sentences) || body.sentences.length === 0) {
+    return null;
+  }
+  const limited = body.sentences.slice(0, EDGE_BATCH_MAX_ITEMS);
+  const sentences = limited.map((item) =>
+    typeof item === 'string' ? sanitizeTtsText(item, EDGE_BATCH_SENTENCE_MAX_LENGTH) : ''
+  );
+  const nonEmptyCount = sentences.filter((s) => s.length > 0).length;
+  if (nonEmptyCount === 0) return null;
+
+  const rawVoice = typeof body.voice === 'string' ? body.voice : '';
+  const { shortName, xmlLang } = sanitizeAllowedEdgeVoice(rawVoice);
+  const rawRate =
+    typeof body.rate === 'string' || typeof body.rate === 'number' ? body.rate : '+0%';
+  const ratePercent = formatEdgeRatePercent(rawRate);
+  const totalChars = sentences.reduce((sum, s) => sum + s.length, 0);
+  const cacheInput = `batch::v1::${shortName}::${ratePercent}::${sentences.length}::${sentences.join('\u001f')}`;
+
+  return {
+    shortName,
+    xmlLang,
+    ratePercent,
+    sentences,
+    totalChars,
+    cacheInput,
+  };
+}
+
+export function computeEdgeBatchTimeouts(
+  itemCount: number,
+  totalChars: number
+): { handshakeMs: number; idleMs: number; totalMs: number } {
+  const safeCount = Math.max(1, itemCount);
+  const safeChars = Math.max(0, totalChars);
+  return {
+    handshakeMs: 4500,
+    idleMs: 7000,
+    totalMs: Math.min(26_000, Math.max(10_000, 5000 + safeCount * 450 + Math.round(safeChars * 2))),
+  };
 }

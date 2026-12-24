@@ -10,9 +10,13 @@ import {
   buildSpeechConfigFrame,
   buildSsmlFrame,
   computeClockSkewSeconds,
+  computeEdgeBatchTimeouts,
   concatAudioChunks,
+  decodeTtsBatchPacket,
+  encodeTtsBatchPacket,
   formatEdgeRatePercent,
   generateSecMsGecV2,
+  normalizeBatchTtsRequest,
   normalizeTtsGapMs,
   normalizeTtsSegments,
   orderEdgeEndpointsForLang,
@@ -166,4 +170,46 @@ test('normalizeTtsSegments & buildMultiTtsCacheInput sanitize and canonicalize b
     'multi::450::en-GB-RyanNeural::-15%::Hello world||zh-TW-YunJheNeural::+50%::你好世界'
   );
   assert.equal(buildMultiTtsCacheInput([segs[0]], 450), 'en-GB-RyanNeural::-15%::Hello world');
+});
+
+test('encodeTtsBatchPacket & decodeTtsBatchPacket round-trip segments including empty slots', () => {
+  const s1 = new Uint8Array([0xff, 0xf3, 0x64, 0xc4, 0x11]);
+  const s2 = new Uint8Array(0);
+  const s3 = new Uint8Array([0xff, 0xf3, 0x64, 0xc4, 0x22, 0x33]);
+
+  const packed = encodeTtsBatchPacket([s1, s2, s3]);
+  assert.equal(String.fromCharCode(packed[0], packed[1], packed[2], packed[3]), 'ETB1');
+
+  const unpacked = decodeTtsBatchPacket(packed);
+  assert.equal(unpacked.length, 3);
+  assert.deepEqual(Array.from(unpacked[0]), Array.from(s1));
+  assert.equal(unpacked[1].byteLength, 0);
+  assert.deepEqual(Array.from(unpacked[2]), Array.from(s3));
+
+  assert.throws(() => decodeTtsBatchPacket(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])));
+});
+
+test('normalizeBatchTtsRequest & computeEdgeBatchTimeouts preserve indices and scale timeouts', () => {
+  assert.equal(normalizeBatchTtsRequest(null), null);
+  assert.equal(normalizeBatchTtsRequest({ sentences: ['', '   '] }), null);
+
+  const longSentence = 'a'.repeat(2000);
+  const req = normalizeBatchTtsRequest({
+    sentences: ['First sentence.', '', longSentence],
+    voice: 'zh-TW-YunJheNeural',
+    rate: 1.5,
+  });
+  assert.ok(req !== null);
+  assert.equal(req.shortName, 'zh-TW-YunJheNeural');
+  assert.equal(req.xmlLang, 'zh-TW');
+  assert.equal(req.ratePercent, '+50%');
+  assert.equal(req.sentences.length, 3);
+  assert.equal(req.sentences[1], '');
+  assert.equal(req.sentences[2].length, 2000);
+
+  const tShort = computeEdgeBatchTimeouts(3, 120);
+  const tLong = computeEdgeBatchTimeouts(40, 4000);
+  assert.ok(tShort.totalMs >= 10_000);
+  assert.ok(tLong.totalMs > tShort.totalMs);
+  assert.ok(tLong.totalMs <= 26_000);
 });

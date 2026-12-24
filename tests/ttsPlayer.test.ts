@@ -6,19 +6,28 @@ import {
   TtsBlobLruCache,
   TtsCircuitBreaker,
   TtsFetchQueue,
+  TtsVoicePackLruCache,
   buildMultiTtsCacheKey,
   buildTtsCacheKey,
+  fetchArticleVoicePack,
   fetchEdgeTtsBlob,
   fetchMultiEdgeTtsBlob,
+  getSharedTtsAudioTimeMs,
   getSilentWavDataUrl,
+  playArticleTrackOnSharedAudio,
   playTtsBlobOnSharedAudio,
+  seekSharedTtsAudioMs,
   unlockSharedTtsAudioSync,
   type AudioElementLike,
   isBackgroundAudioKeepAliveActive,
   isKeepAliveWarm,
   setBackgroundAudioKeepAlive,
 } from '../src/lib/ttsPlayer.ts';
-import { MP3_24KHZ_48KBPS_FRAME_BYTES } from '../src/lib/mp3PreRoll.ts';
+import {
+  MP3_24KHZ_48KBPS_FRAME_BYTES,
+  buildFullArticleMp3Track,
+} from '../src/lib/mp3PreRoll.ts';
+import { encodeTtsBatchPacket } from '../src/lib/edgeTts.ts';
 
 test('TtsCircuitBreaker trips after consecutive failures, cools down, and resets on success', () => {
   const breaker = new TtsCircuitBreaker(2, 60_000);
@@ -415,4 +424,167 @@ test('getSilentWavDataUrl, unlockSharedTtsAudioSync, playTtsBlobOnSharedAudio (p
   assert.equal(kaPauses, 1);
   assert.equal(isBackgroundAudioKeepAliveActive(), false);
   assert.equal(isKeepAliveWarm(600, Date.now() + 700), false);
+});
+
+test('fetchArticleVoicePack fetches ETB1 packet once, caches pack, chunks large articles, and skips empty-only inputs', async () => {
+  const packCache = new TtsVoicePackLruCache(4);
+  const breaker = new TtsCircuitBreaker(2, 60_000);
+  const inFlight = new Map<string, Promise<Uint8Array[]>>();
+  const queue = new TtsFetchQueue(1);
+  let calls = 0;
+
+  const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    calls += 1;
+    const body = JSON.parse(String(init?.body || '{}'));
+    const segs = (body.sentences as string[]).map((s, idx) => {
+      if (!s) return new Uint8Array(0);
+      const out = new Uint8Array(MP3_24KHZ_48KBPS_FRAME_BYTES);
+      out.set([0xff, 0xf3, 0x64, 0xc4, idx + 1], 0);
+      return out;
+    });
+    const packet = encodeTtsBatchPacket(segs);
+    return new Response(packet.slice().buffer, {
+      status: 200,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  }) as unknown as typeof fetch;
+
+  const emptyRes = await fetchArticleVoicePack({
+    sentences: ['', '   '],
+    voice: 'zh-TW-YunJheNeural',
+    rate: 1.5,
+    fetchImpl: mockFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+  });
+  assert.equal(calls, 0);
+  assert.equal(emptyRes.fromCache, true);
+  assert.equal(emptyRes.segments.length, 2);
+
+  // Concurrent requests share 1 POST /api/tts-batch
+  const [p1, p2] = await Promise.all([
+    fetchArticleVoicePack({
+      sentences: ['Sentence one.', '', 'Sentence three.'],
+      voice: 'en-GB-RyanNeural',
+      rate: 0.85,
+      fetchImpl: mockFetch,
+      packCache,
+      breaker,
+      inFlightMap: inFlight,
+      queue,
+    }),
+    fetchArticleVoicePack({
+      sentences: ['Sentence one.', '', 'Sentence three.'],
+      voice: 'en-GB-RyanNeural',
+      rate: 0.85,
+      fetchImpl: mockFetch,
+      packCache,
+      breaker,
+      inFlightMap: inFlight,
+      queue,
+    }),
+  ]);
+  assert.equal(calls, 1);
+  assert.equal(p1.segments.length, 3);
+  assert.equal(p1.segments[1].byteLength, 0);
+  assert.equal(p2.segments[2][4], 3);
+
+  // Cached hit uses 0 network calls
+  const p3 = await fetchArticleVoicePack({
+    sentences: ['Sentence one.', '', 'Sentence three.'],
+    voice: 'en-GB-RyanNeural',
+    rate: 0.85,
+    fetchImpl: mockFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+  });
+  assert.equal(calls, 1);
+  assert.equal(p3.fromCache, true);
+
+  // Chunking when sentences exceed chunkSize
+  const chunked = await fetchArticleVoicePack({
+    sentences: ['A', 'B', 'C', 'D', 'E'],
+    voice: 'en-GB-RyanNeural',
+    rate: 0.85,
+    fetchImpl: mockFetch,
+    packCache,
+    breaker,
+    inFlightMap: inFlight,
+    queue,
+    chunkSize: 2,
+  });
+  assert.equal(calls, 4); // 1 prior + 3 chunks (2+2+1)
+  assert.equal(chunked.segments.length, 5);
+});
+
+test('playArticleTrackOnSharedAudio handles deferred metadata seek, timeupdate filtering, and seekSharedTtsAudioMs', async () => {
+  const seg = new Uint8Array(20 * MP3_24KHZ_48KBPS_FRAME_BYTES);
+  for (let i = 0; i < 20; i += 1) {
+    seg.set([0xff, 0xf3, 0x64, 0xc4], i * MP3_24KHZ_48KBPS_FRAME_BYTES);
+  }
+  const track = buildFullArticleMp3Track({
+    mode: 'en_only',
+    enSegments: [seg, seg],
+    pauseGapMs: 900,
+    preRollMs: 500,
+  });
+
+  const updates: number[] = [];
+  let started = false;
+  const fakeAudio: AudioElementLike = {
+    src: '',
+    volume: 1,
+    paused: true,
+    readyState: 0, // simulate iOS Safari metadata not loaded yet
+    currentTime: 0,
+    play: () => {
+      fakeAudio.paused = false;
+      return Promise.resolve();
+    },
+    pause: () => {
+      fakeAudio.paused = true;
+    },
+    onended: null,
+    onerror: null,
+    ontimeupdate: null,
+    onloadedmetadata: null,
+  };
+
+  const targetStartMs = track.sentenceTimeline[1].seekMs;
+  const playPromise = playArticleTrackOnSharedAudio(track, {
+    startMs: targetStartMs,
+    audio: fakeAudio,
+    createObjectUrl: () => 'blob:track-1',
+    onPlaybackStarted: () => {
+      started = true;
+    },
+    onTimeUpdate: (ms) => updates.push(ms),
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(started, true);
+
+  // Simulate premature t=0 tick before loadedmetadata -> should be suppressed so UI doesn't flash index 0
+  fakeAudio.currentTime = 0;
+  fakeAudio.ontimeupdate?.();
+  assert.deepEqual(updates, []);
+
+  // Metadata loads -> applies deferred seek and accepts subsequent timeupdates
+  fakeAudio.readyState = 4;
+  fakeAudio.onloadedmetadata?.();
+  assert.ok(Math.abs(fakeAudio.currentTime - targetStartMs / 1000) < 0.01);
+
+  fakeAudio.ontimeupdate?.();
+  assert.equal(updates.length, 1);
+  assert.ok(Math.abs(updates[0] - targetStartMs) < 5);
+
+  assert.equal(seekSharedTtsAudioMs(504), true);
+  assert.ok(Math.abs(getSharedTtsAudioTimeMs() - 504) < 5);
+
+  fakeAudio.onended?.();
+  assert.equal(await playPromise, 'ended');
 });

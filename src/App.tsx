@@ -10,6 +10,7 @@ import {
   cleanZhPrefix,
   formatTranslationToast,
   getOrderedModelsByHealth,
+  isPendingTranslationText,
   isUsableTranslation,
   parseTranslationBatchResponse,
 } from './lib/articleTranslate';
@@ -99,18 +100,31 @@ import {
   AI_COLD_START_PREROLL_MS,
   AI_MID_STREAM_JUMP_PREROLL_MS,
   BILINGUAL_INTRA_GAP_MS,
+  buildFullArticleMp3Track,
+  findSentenceIndexAtTimeMs,
+  formatTrackTimeMmSs,
+  type FullArticleMp3Track,
 } from './lib/mp3PreRoll';
-import { clearMediaSession, syncMediaSession } from './lib/mediaSession';
+import {
+  clearMediaSession,
+  syncMediaSession,
+  syncMediaSessionPosition,
+} from './lib/mediaSession';
 import {
   canAttemptAiTts,
   clearActiveFetchAbort,
   createActiveFetchAbort,
+  fetchArticleVoicePack,
+  fetchEdgeTtsBlob,
   fetchMultiEdgeTtsBlob,
+  getSharedTtsAudioTimeMs,
   isKeepAliveWarm,
+  playArticleTrackOnSharedAudio,
   playTtsBlobOnSharedAudio,
   prefetchEdgeTtsAudio,
   prefetchMultiEdgeTtsAudio,
   resetAiTtsCircuitBreaker,
+  seekSharedTtsAudioMs,
   setBackgroundAudioKeepAlive,
   stopSharedTtsAudio,
 } from './lib/ttsPlayer';
@@ -130,10 +144,13 @@ import {
 import { VocabClozeQuiz } from './components/VocabClozeQuiz';
 import { AudioQuiz } from './components/AudioQuiz';
 import {
+  buildFullTextPdfBodyHtml,
+  buildFullTextPdfFilename,
   buildPdfFilename,
   buildPdfBodyHtml,
   buildNotionMarkdown,
   escapeHtml,
+  resolveFullTextPdfMode,
 } from './lib/pdfExport';
 import {
   DEFAULT_EN_SPEECH_RATE,
@@ -569,10 +586,17 @@ export default function App() {
   const [isAudioQuizActive, setIsAudioQuizActive] = useState<boolean>(false);
   const [isListeningFlashcardActive, setIsListeningFlashcardActive] = useState<boolean>(false);
   const [isHandsFreeQuizPlaying, setIsHandsFreeQuizPlaying] = useState<boolean>(false);
-  const [replayTick, setReplayTick] = useState<number>(0);
+  const [isPreparingArticleAudio, setIsPreparingArticleAudio] = useState<boolean>(false);
+  const [activeTrackInfo, setActiveTrackInfo] = useState<FullArticleMp3Track | null>(null);
+  const [trackPositionMs, setTrackPositionMs] = useState<number>(0);
+  const [trackPlaybackEpoch, setTrackPlaybackEpoch] = useState<number>(0);
 
   const activeTabRef = useRef<TabType>(activeTab);
   activeTabRef.current = activeTab;
+  const currentIndexRef = useRef<number>(currentIndex);
+  currentIndexRef.current = currentIndex;
+  const loopModeRef = useRef<LoopMode>(loopMode);
+  loopModeRef.current = loopMode;
   const speechRateEnRef = useRef<number>(speechRateEn);
   speechRateEnRef.current = speechRateEn;
   const speechRateZhRef = useRef<number>(speechRateZh);
@@ -584,6 +608,7 @@ export default function App() {
   const preferredZhVoiceRef = useRef<string>(preferredZhVoice);
   preferredZhVoiceRef.current = preferredZhVoice;
   const triggerSmartPrevRef = useRef<() => void>(() => {});
+  const triggerNextSentenceRef = useRef<() => void>(() => {});
   const primeActiveAudioChannelsRef = useRef<(startKeepAlive?: boolean) => void>(() => {});
   const sentenceStartTimeRef = useRef<number>(0);
   const playSessionRef = useRef<number>(0);
@@ -591,6 +616,30 @@ export default function App() {
   const lastAudioActiveAtRef = useRef<number>(0);
   const lastAiFallbackToastAtRef = useRef<number>(0);
   const articleSequenceRef = useRef<boolean>(false);
+  const isTrackModePlayingRef = useRef<boolean>(false);
+  const suppressPausePositionSaveRef = useRef<boolean>(false);
+  const activeTrackRef = useRef<FullArticleMp3Track | null>(null);
+  const activeTrackMetaRef = useRef<{
+    articleId: string;
+    metaKey: string;
+  } | null>(null);
+  const loadedVoicePackRef = useRef<{
+    articleId: string;
+    enVoice: string;
+    rateEn: number;
+    enSignature: string;
+    enSegments: Uint8Array[];
+    zhVoice: string;
+    rateZh: number;
+    zhSignature: string;
+    zhSegments: Uint8Array[] | null;
+  } | null>(null);
+  const pausedTrackResumeRef = useRef<{
+    articleId: string;
+    metaKey: string;
+    ms: number;
+    index: number;
+  } | null>(null);
   const wasPlayingBeforeLookupRef = useRef<boolean>(false);
   const isLookupOpenRef = useRef<boolean>(false);
   const pendingTitleAnnounceRef = useRef<string | null>(null);
@@ -1432,6 +1481,7 @@ export default function App() {
     options?: {
       gapMs?: number;
       onPlaybackStarted?: () => void;
+      forceLocal?: boolean;
     }
   ): Promise<void> => {
     const cleanSegments = segments
@@ -1552,6 +1602,7 @@ export default function App() {
     };
 
     const canUseAiForAll =
+      !options?.forceLocal &&
       voiceEngineRef.current === 'ai' &&
       canAttemptAiTts() &&
       resolvedSegments.every((seg) => seg.aiVoice !== null);
@@ -1716,14 +1767,31 @@ export default function App() {
           triggerSmartPrevRef.current();
         },
         onNext: () => {
-          primeActiveAudioChannelsRef.current(true);
-          setLoopMode((m) => (m === 'single' ? 'off' : m));
-          setCurrentIndex((prev) => {
-            const artLen =
-              articlesRef.current.find((a) => a.id === currentArticle.id)?.sentences.length ??
-              currentArticle.sentences.length;
-            return Math.min(Math.max(0, artLen - 1), prev + 1);
-          });
+          triggerNextSentenceRef.current();
+        },
+        onSeekTo: (seekTimeSec) => {
+          const track = activeTrackRef.current;
+          if (!track || activeTrackMetaRef.current?.articleId !== currentArticle.id) return;
+          const targetMs = Math.max(0, Math.min(track.totalDurationMs, Math.round(seekTimeSec * 1000)));
+          const targetIdx = findSentenceIndexAtTimeMs(track.sentenceTimeline, targetMs);
+          setTrackPositionMs(targetMs);
+          currentIndexRef.current = targetIdx;
+          sentenceStartTimeRef.current = Date.now();
+          setCurrentIndex(targetIdx);
+          if (isTrackModePlayingRef.current) {
+            seekSharedTtsAudioMs(targetMs);
+            syncMediaSessionPosition({
+              durationSec: track.totalDurationMs / 1000,
+              positionSec: targetMs / 1000,
+            });
+          } else if (activeTrackMetaRef.current) {
+            pausedTrackResumeRef.current = {
+              articleId: currentArticle.id,
+              metaKey: activeTrackMetaRef.current.metaKey,
+              ms: targetMs,
+              index: targetIdx,
+            };
+          }
         },
       },
     });
@@ -1738,11 +1806,92 @@ export default function App() {
     currentArticle.sentences.length,
   ]);
 
+  // 暫停或切換模式／留白時，若記憶體已有該篇語音包則 0ms 同步重組時間軸，否則清除舊篇殘留時間軸
+  useEffect(() => {
+    if (isPlaying) return;
+    const article = articlesRef.current.find((a) => a.id === currentArticleId) ?? currentArticle;
+    const enVoice = resolveAiVoiceForRole('en-US', preferredEnVoice);
+    const zhVoice = resolveAiVoiceForRole('zh-TW', preferredZhVoice);
+    const needsZh = audioMode !== 'en_only';
+    const enTexts = article.sentences.map((s) => s.en.trim());
+    const zhTexts = article.sentences.map((s) =>
+      isPendingTranslationText(s.zh) ? '' : cleanZhPrefix(cleanZhPrefix(s.zh))
+    );
+    const enSig = enTexts.join('\u001f');
+    const zhSig = zhTexts.join('\u001f');
+    const loaded = loadedVoicePackRef.current;
+
+    const matchesEn =
+      Boolean(loaded) &&
+      loaded!.articleId === article.id &&
+      Boolean(enVoice) &&
+      loaded!.enVoice === enVoice!.shortName &&
+      loaded!.rateEn === speechRateEn &&
+      loaded!.enSignature === enSig;
+    const matchesZh =
+      !needsZh ||
+      (Boolean(loaded) &&
+        loaded!.zhSegments !== null &&
+        Boolean(zhVoice) &&
+        loaded!.zhVoice === zhVoice!.shortName &&
+        loaded!.rateZh === speechRateZh &&
+        loaded!.zhSignature === zhSig);
+
+    if (voiceEngine === 'ai' && matchesEn && matchesZh && loaded) {
+      const track = buildFullArticleMp3Track({
+        mode: audioMode,
+        enSegments: loaded.enSegments,
+        zhSegments: needsZh ? loaded.zhSegments ?? [] : [],
+        pauseGapMs: pauseGap * 1000,
+        intraGapMs: BILINGUAL_INTRA_GAP_MS,
+        preRollMs: AI_COLD_START_PREROLL_MS,
+      });
+      const signature = `${enSig}||${needsZh ? zhSig : ''}`;
+      const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice?.shortName ?? ''}::${zhVoice?.shortName ?? ''}::${signature}`;
+      activeTrackRef.current = track;
+      activeTrackMetaRef.current = { articleId: article.id, metaKey };
+      setActiveTrackInfo(track);
+
+      const curIdx = Math.min(
+        Math.max(0, currentIndexRef.current),
+        Math.max(0, track.sentenceTimeline.length - 1)
+      );
+      const pausedResume = pausedTrackResumeRef.current;
+      const nextPosMs =
+        pausedResume &&
+        pausedResume.articleId === article.id &&
+        pausedResume.metaKey === metaKey &&
+        pausedResume.index === curIdx
+          ? Math.max(0, Math.min(pausedResume.ms, track.totalDurationMs))
+          : curIdx === 0
+          ? 0
+          : track.sentenceTimeline[curIdx]?.seekMs ?? 0;
+      setTrackPositionMs(nextPosMs);
+    } else if (activeTrackMetaRef.current?.articleId !== article.id || activeTrackRef.current !== null) {
+      activeTrackRef.current = null;
+      activeTrackMetaRef.current = null;
+      setActiveTrackInfo(null);
+      setTrackPositionMs(0);
+    }
+  }, [
+    isPlaying,
+    currentArticleId,
+    currentArticle,
+    audioMode,
+    pauseGap,
+    speechRateEn,
+    speechRateZh,
+    preferredEnVoice,
+    preferredZhVoice,
+    voiceEngine,
+  ]);
+
   useEffect(() => {
     const wasArticlePlaying = articleSequenceRef.current;
     articleSequenceRef.current = isPlaying;
     if (!isPlaying) {
       pendingTitleAnnounceRef.current = null;
+      setIsPreparingArticleAudio(false);
       // 文章本來就沒在播：playSessionRef 可能正被隨堂考等朗讀使用，不可打斷
       if (!wasArticlePlaying) return;
     }
@@ -1752,15 +1901,12 @@ export default function App() {
     const sessionId = ++playSessionRef.current;
     if (!isPlaying) return;
 
-    sentenceStartTimeRef.current = Date.now();
-    const sentence = currentArticle.sentences[currentIndex];
-    if (!sentence) {
+    const article = articlesRef.current.find((a) => a.id === currentArticleId) ?? currentArticle;
+    if (!article.sentences || article.sentences.length === 0) {
       pendingTitleAnnounceRef.current = null;
       setIsPlaying(false);
       return;
     }
-
-    const upcomingSentence = currentArticle.sentences[currentIndex + 1];
 
     const buildSegmentsForSentence = (item: { en: string; zh: string }) =>
       audioMode === 'en_only'
@@ -1775,78 +1921,415 @@ export default function App() {
             { text: item.en, lang: 'en-US' as const },
           ];
 
-    const enqueueNextSentencePrefetch = () => {
-      if (!upcomingSentence) return;
-      prefetchBilingualSpeech(buildSegmentsForSentence(upcomingSentence), BILINGUAL_INTRA_GAP_MS);
-    };
+    const runLocalArticleSequence = async (startIdx: number) => {
+      let idx = Math.min(Math.max(0, startIdx), article.sentences.length - 1);
+      while (playSessionRef.current === sessionId) {
+        const sentence = article.sentences[idx];
+        if (!sentence) break;
+        currentIndexRef.current = idx;
+        sentenceStartTimeRef.current = Date.now();
+        setCurrentIndex(idx);
 
-    const runSequence = async () => {
-      const currentSegments = buildSegmentsForSentence(sentence);
-      const announceTitle = shouldAnnounceTitle(pendingTitleAnnounceRef.current, currentArticle.id, currentIndex);
-      pendingTitleAnnounceRef.current = null;
-      if (announceTitle) {
-        await speakSegments(
-          [{ text: nextArticleAnnouncement(currentArticle.titleEn, currentArticle.title), lang: 'en-US' }],
-          sessionId,
-          {
-            onPlaybackStarted: () => prefetchBilingualSpeech(currentSegments, BILINGUAL_INTRA_GAP_MS),
-          }
-        );
-        await waitMs(1000, sessionId);
+        await speakSegments(buildSegmentsForSentence(sentence), sessionId, {
+          gapMs: BILINGUAL_INTRA_GAP_MS,
+          forceLocal: true,
+        });
         if (playSessionRef.current !== sessionId) return;
-      }
 
-      await speakSegments(currentSegments, sessionId, {
-        gapMs: BILINGUAL_INTRA_GAP_MS,
-        onPlaybackStarted: enqueueNextSentencePrefetch,
-      });
+        await waitMs(pauseGapRef.current * 1000, sessionId);
+        if (playSessionRef.current !== sessionId) return;
 
-      if (playSessionRef.current !== sessionId) return;
-      await waitMs(pauseGap * 1000, sessionId);
-
-      if (playSessionRef.current !== sessionId) return;
-      if (loopMode === 'single') {
-        setReplayTick((t) => t + 1);
-      } else if (currentIndex < currentArticle.sentences.length - 1) {
-        setCurrentIndex((prev) => prev + 1);
-      } else if (sleepTimerModeRef.current === 'end_of_article') {
-        sleepEndAtRef.current = null;
-        setSleepTimerMode('off');
-        setSleepTimerRemainingSec(null);
-        setIsPlaying(false);
-        showToast('🌙 本篇已播完，定時暫停完成');
-      } else if (loopMode === 'article') {
-        setCurrentIndex(0);
-        setReplayTick((t) => t + 1);
-      } else if (autoNextRef.current && articlesRef.current.length > 1) {
-        const validQueue = queueIdsRef.current.filter((qid) => articlesRef.current.some((a) => a.id === qid));
-        const playlist = validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
-        const curPos = playlist.indexOf(currentArticle.id);
-        const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
-        if (nextId && nextId !== currentArticle.id) {
-          stopSharedTtsAudio();
-          cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
-          setCurrentIndex(0);
-          pendingTitleAnnounceRef.current = nextId;
-          setCurrentArticleId(nextId);
-          showToast('⏭️ 自動連播下一篇...');
-        } else {
-          setIsPlaying(false);
-          showToast('🎉 待播清單全部聽讀完成！');
+        const curLoop = loopModeRef.current;
+        if (curLoop === 'single') {
+          continue;
         }
-      } else {
+        if (idx < article.sentences.length - 1) {
+          idx += 1;
+          continue;
+        }
+        if (sleepTimerModeRef.current === 'end_of_article') {
+          sleepEndAtRef.current = null;
+          setSleepTimerMode('off');
+          setSleepTimerRemainingSec(null);
+          setIsPlaying(false);
+          showToast('🌙 本篇已播完，定時暫停完成');
+          return;
+        }
+        if (curLoop === 'article') {
+          idx = 0;
+          continue;
+        }
+        if (autoNextRef.current && articlesRef.current.length > 1) {
+          const validQueue = queueIdsRef.current.filter((qid) =>
+            articlesRef.current.some((a) => a.id === qid)
+          );
+          const playlist =
+            validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
+          const curPos = playlist.indexOf(article.id);
+          const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
+          if (nextId && nextId !== article.id) {
+            setCurrentIndex(0);
+            currentIndexRef.current = 0;
+            pendingTitleAnnounceRef.current = nextId;
+            setCurrentArticleId(nextId);
+            showToast('⏭️ 自動連播下一篇...');
+          } else {
+            setIsPlaying(false);
+            showToast('🎉 待播清單全部聽讀完成！');
+          }
+          return;
+        }
         setIsPlaying(false);
         showToast('🎉 本篇聽讀完成！');
+        return;
       }
     };
 
-    runSequence();
+    const enVoice = resolveAiVoiceForRole('en-US', preferredEnVoiceRef.current);
+    const zhVoice = resolveAiVoiceForRole('zh-TW', preferredZhVoiceRef.current);
+    const needsZh = audioMode !== 'en_only';
+    const canUseAiTrack =
+      voiceEngineRef.current === 'ai' &&
+      canAttemptAiTts() &&
+      enVoice !== null &&
+      (!needsZh || zhVoice !== null);
+
+    if (!canUseAiTrack) {
+      void runLocalArticleSequence(currentIndexRef.current);
+      return () => {
+        stopSharedTtsAudio();
+        cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
+      };
+    }
+
+    const fetchCtrl = createActiveFetchAbort();
+    primeSpeechChannelsSync({ includeLocalSpeech: false });
+
+    const runTrackPlayback = async () => {
+      const startIdx = Math.min(
+        Math.max(0, currentIndexRef.current),
+        Math.max(0, article.sentences.length - 1)
+      );
+      const announceTitle = shouldAnnounceTitle(
+        pendingTitleAnnounceRef.current,
+        article.id,
+        startIdx
+      );
+      pendingTitleAnnounceRef.current = null;
+
+      try {
+        const enTexts = article.sentences.map((s) => s.en.trim());
+        const zhTexts = article.sentences.map((s) =>
+          isPendingTranslationText(s.zh) ? '' : cleanZhPrefix(cleanZhPrefix(s.zh))
+        );
+        const enSig = enTexts.join('\u001f');
+        const zhSig = zhTexts.join('\u001f');
+        const loaded = loadedVoicePackRef.current;
+
+        const hasLoadedEn =
+          Boolean(loaded) &&
+          loaded!.articleId === article.id &&
+          loaded!.enVoice === enVoice.shortName &&
+          loaded!.rateEn === speechRateEn &&
+          loaded!.enSignature === enSig;
+        const hasLoadedZh =
+          !needsZh ||
+          (Boolean(loaded) &&
+            loaded!.zhSegments !== null &&
+            loaded!.zhVoice === zhVoice!.shortName &&
+            loaded!.rateZh === speechRateZh &&
+            loaded!.zhSignature === zhSig);
+
+        if (!hasLoadedEn || !hasLoadedZh) {
+          setIsPreparingArticleAudio(true);
+        }
+
+        const titleClipPromise = announceTitle
+          ? fetchEdgeTtsBlob({
+              text: nextArticleAnnouncement(article.titleEn, article.title),
+              voice: enVoice.shortName,
+              rate: speechRateEn,
+              signal: fetchCtrl.signal,
+            }).catch(() => null)
+          : Promise.resolve(null);
+
+        const enPromise = hasLoadedEn
+          ? Promise.resolve(loaded!.enSegments)
+          : fetchArticleVoicePack({
+              sentences: enTexts,
+              voice: enVoice.shortName,
+              rate: speechRateEn,
+              signal: fetchCtrl.signal,
+            }).then((res) => res.segments);
+
+        const zhPromise = !needsZh
+          ? Promise.resolve<Uint8Array[] | null>(null)
+          : hasLoadedZh
+          ? Promise.resolve(loaded!.zhSegments)
+          : fetchArticleVoicePack({
+              sentences: zhTexts,
+              voice: zhVoice!.shortName,
+              rate: speechRateZh,
+              signal: fetchCtrl.signal,
+            }).then((res) => res.segments);
+
+        const [titleClip, enSegments, zhSegments] = await Promise.all([
+          titleClipPromise,
+          enPromise,
+          zhPromise,
+        ]);
+
+        clearActiveFetchAbort(fetchCtrl);
+        if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) {
+          return;
+        }
+
+        loadedVoicePackRef.current = {
+          articleId: article.id,
+          enVoice: enVoice.shortName,
+          rateEn: speechRateEn,
+          enSignature: enSig,
+          enSegments,
+          zhVoice: zhVoice?.shortName ?? '',
+          rateZh: speechRateZh,
+          zhSignature: zhSig,
+          zhSegments: needsZh ? zhSegments : hasLoadedZh ? loaded?.zhSegments ?? null : null,
+        };
+
+        const track = buildFullArticleMp3Track({
+          mode: audioMode,
+          enSegments,
+          zhSegments: zhSegments ?? [],
+          pauseGapMs: pauseGap * 1000,
+          intraGapMs: BILINGUAL_INTRA_GAP_MS,
+          preRollMs: AI_COLD_START_PREROLL_MS,
+        });
+
+        const signature = `${enSig}||${needsZh ? zhSig : ''}`;
+        const metaKey = `${audioMode}::${pauseGap}::${speechRateEn}::${speechRateZh}::${enVoice.shortName}::${zhVoice?.shortName ?? ''}::${signature}`;
+
+        activeTrackRef.current = track;
+        activeTrackMetaRef.current = { articleId: article.id, metaKey };
+        setActiveTrackInfo(track);
+        setIsPreparingArticleAudio(false);
+        setAiTtsStatus('ready');
+
+        if (titleClip?.blob) {
+          await playTtsBlobOnSharedAudio(titleClip.blob, {
+            signal: fetchCtrl.signal,
+            preRollMs: AI_COLD_START_PREROLL_MS,
+          });
+          await waitMs(800, sessionId);
+          if (fetchCtrl.signal.aborted || playSessionRef.current !== sessionId) return;
+        }
+
+        const clampedIdx = Math.min(
+          Math.max(0, currentIndexRef.current),
+          Math.max(0, track.sentenceTimeline.length - 1)
+        );
+        const pausedResume = pausedTrackResumeRef.current;
+        pausedTrackResumeRef.current = null;
+
+        let playFromMs = 0;
+        if (
+          pausedResume &&
+          pausedResume.articleId === article.id &&
+          pausedResume.metaKey === metaKey &&
+          pausedResume.index === clampedIdx
+        ) {
+          playFromMs = Math.max(0, Math.min(pausedResume.ms, Math.max(0, track.totalDurationMs - 200)));
+        } else if (clampedIdx > 0) {
+          playFromMs = track.sentenceTimeline[clampedIdx]?.seekMs ?? 0;
+        }
+
+        currentIndexRef.current = clampedIdx;
+        setCurrentIndex(clampedIdx);
+        setTrackPositionMs(playFromMs);
+        sentenceStartTimeRef.current = Date.now();
+        isTrackModePlayingRef.current = true;
+
+        let lastPosSyncAt = 0;
+        let lastUiTimeUpdateAt = 0;
+
+        while (playSessionRef.current === sessionId && !fetchCtrl.signal.aborted) {
+          const outcome = await playArticleTrackOnSharedAudio(track, {
+            startMs: playFromMs,
+            signal: fetchCtrl.signal,
+            onPlaybackStarted: () => {
+              lastPosSyncAt = Date.now();
+              syncMediaSessionPosition({
+                durationSec: track.totalDurationMs / 1000,
+                positionSec: playFromMs / 1000,
+              });
+            },
+            onTimeUpdate: (timeMs) => {
+              if (playSessionRef.current !== sessionId || fetchCtrl.signal.aborted) return;
+              const now = Date.now();
+              if (now - lastUiTimeUpdateAt >= 200) {
+                lastUiTimeUpdateAt = now;
+                setTrackPositionMs(timeMs);
+              }
+              if (now - lastPosSyncAt >= 1000) {
+                lastPosSyncAt = now;
+                syncMediaSessionPosition({
+                  durationSec: track.totalDurationMs / 1000,
+                  positionSec: timeMs / 1000,
+                });
+              }
+
+              const curIdx = currentIndexRef.current;
+              if (loopModeRef.current === 'single') {
+                const curEntry = track.sentenceTimeline[curIdx];
+                if (
+                  curEntry &&
+                  curIdx < track.sentenceTimeline.length - 1 &&
+                  timeMs >= Math.max(curEntry.seekMs + 120, curEntry.endMs - 80)
+                ) {
+                  seekSharedTtsAudioMs(curEntry.seekMs);
+                  setTrackPositionMs(curEntry.seekMs);
+                  sentenceStartTimeRef.current = now;
+                }
+                return;
+              }
+
+              const nextIdx = findSentenceIndexAtTimeMs(track.sentenceTimeline, timeMs);
+              if (nextIdx !== curIdx) {
+                currentIndexRef.current = nextIdx;
+                sentenceStartTimeRef.current = now;
+                setCurrentIndex(nextIdx);
+              }
+            },
+          });
+
+          if (
+            outcome === 'stopped' ||
+            playSessionRef.current !== sessionId ||
+            fetchCtrl.signal.aborted
+          ) {
+            return;
+          }
+
+          lastAudioActiveAtRef.current = Date.now();
+          if (loopModeRef.current === 'single') {
+            await waitMs(pauseGapRef.current * 1000, sessionId);
+            if (playSessionRef.current !== sessionId) return;
+            const curEntry = track.sentenceTimeline[currentIndexRef.current];
+            playFromMs = curEntry?.seekMs ?? 0;
+            setTrackPositionMs(playFromMs);
+            sentenceStartTimeRef.current = Date.now();
+            continue;
+          }
+          if (sleepTimerModeRef.current === 'end_of_article') {
+            isTrackModePlayingRef.current = false;
+            suppressPausePositionSaveRef.current = true;
+            pausedTrackResumeRef.current = null;
+            sleepEndAtRef.current = null;
+            setSleepTimerMode('off');
+            setSleepTimerRemainingSec(null);
+            setTrackPositionMs(0);
+            setIsPlaying(false);
+            showToast('🌙 本篇已播完，定時暫停完成');
+            return;
+          }
+          if (loopModeRef.current === 'article') {
+            currentIndexRef.current = 0;
+            setCurrentIndex(0);
+            playFromMs = 0;
+            setTrackPositionMs(0);
+            sentenceStartTimeRef.current = Date.now();
+            continue;
+          }
+          if (autoNextRef.current && articlesRef.current.length > 1) {
+            const validQueue = queueIdsRef.current.filter((qid) =>
+              articlesRef.current.some((a) => a.id === qid)
+            );
+            const playlist =
+              validQueue.length > 0 ? validQueue : articlesRef.current.map((a) => a.id);
+            const curPos = playlist.indexOf(article.id);
+            const nextId = curPos >= 0 ? playlist[(curPos + 1) % playlist.length] : playlist[0];
+            if (nextId && nextId !== article.id) {
+              isTrackModePlayingRef.current = false;
+              suppressPausePositionSaveRef.current = true;
+              pausedTrackResumeRef.current = null;
+              currentIndexRef.current = 0;
+              setCurrentIndex(0);
+              pendingTitleAnnounceRef.current = nextId;
+              setCurrentArticleId(nextId);
+              showToast('⏭️ 自動連播下一篇...');
+            } else {
+              isTrackModePlayingRef.current = false;
+              suppressPausePositionSaveRef.current = true;
+              pausedTrackResumeRef.current = null;
+              setTrackPositionMs(0);
+              setIsPlaying(false);
+              showToast('🎉 待播清單全部聽讀完成！');
+            }
+            return;
+          }
+
+          isTrackModePlayingRef.current = false;
+          suppressPausePositionSaveRef.current = true;
+          pausedTrackResumeRef.current = null;
+          setTrackPositionMs(0);
+          setIsPlaying(false);
+          showToast('🎉 本篇聽讀完成！');
+          return;
+        }
+      } catch (err) {
+        clearActiveFetchAbort(fetchCtrl);
+        isTrackModePlayingRef.current = false;
+        setIsPreparingArticleAudio(false);
+        const isAborted =
+          fetchCtrl.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError');
+        if (isAborted || playSessionRef.current !== sessionId) {
+          return;
+        }
+        if (!canAttemptAiTts()) {
+          setAiTtsStatus('fallback');
+          setBackgroundAudioKeepAlive(false);
+          if (Date.now() - lastAiFallbackToastAtRef.current > 30_000) {
+            lastAiFallbackToastAtRef.current = Date.now();
+            showToast('📶 語音服務暫時忙碌／離線，已自動切換本機語音保底');
+          }
+        }
+        await runLocalArticleSequence(currentIndexRef.current);
+      }
+    };
+
+    void runTrackPlayback();
 
     return () => {
+      if (isTrackModePlayingRef.current && activeTrackMetaRef.current?.articleId === currentArticleId) {
+        const ms = getSharedTtsAudioTimeMs();
+        if (ms > 0 && !suppressPausePositionSaveRef.current) {
+          pausedTrackResumeRef.current = {
+            articleId: currentArticleId,
+            metaKey: activeTrackMetaRef.current.metaKey,
+            ms,
+            index: currentIndexRef.current,
+          };
+          setTrackPositionMs(ms);
+        }
+      }
+      suppressPausePositionSaveRef.current = false;
+      isTrackModePlayingRef.current = false;
+      setIsPreparingArticleAudio(false);
       stopSharedTtsAudio();
       cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
     };
-  }, [isPlaying, currentIndex, currentArticleId, audioMode, pauseGap, loopMode, autoNextArticle, queueIds, replayTick]);
+  }, [
+    isPlaying,
+    currentArticleId,
+    audioMode,
+    pauseGap,
+    speechRateEn,
+    speechRateZh,
+    preferredEnVoice,
+    preferredZhVoice,
+    voiceEngine,
+    trackPlaybackEpoch,
+  ]);
 
   // 隨堂考開始前同步停文章：flushSync 讓播放 effect 的 cleanup 在返回前跑完，不會切掉隨堂考的第一句
   const stopArticleForQuiz = () => {
@@ -1913,9 +2396,7 @@ export default function App() {
         triggerSmartPrevRef.current();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        primeActiveAudioChannelsRef.current(isPlaying);
-        setLoopMode((m) => (m === 'single' ? 'off' : m));
-        setCurrentIndex((prev) => Math.min(currentArticle.sentences.length - 1, prev + 1));
+        triggerNextSentenceRef.current();
       } else if (lowerKey === 'm') {
         e.preventDefault();
         cycleSubtitleMode();
@@ -1944,20 +2425,100 @@ export default function App() {
     showImportModal,
   ]);
 
+  const jumpToSentence = (
+    targetIdx: number,
+    options?: { startPlaying?: boolean; restartFromZero?: boolean }
+  ) => {
+    const total = Math.max(1, currentArticle.sentences.length);
+    const idx = Math.min(Math.max(0, targetIdx), total - 1);
+    const track = activeTrackRef.current;
+    const meta = activeTrackMetaRef.current;
+    const hasTrack = Boolean(track && meta && meta.articleId === currentArticle.id);
+
+    currentIndexRef.current = idx;
+    sentenceStartTimeRef.current = Date.now();
+    setCurrentIndex(idx);
+
+    if (hasTrack && track && meta && track.sentenceTimeline[idx]) {
+      const entry = track.sentenceTimeline[idx];
+      const targetMs =
+        options?.restartFromZero && idx === 0
+          ? 0
+          : isTrackModePlayingRef.current
+          ? entry.seekMs
+          : idx === 0
+          ? 0
+          : entry.seekMs;
+      pausedTrackResumeRef.current = {
+        articleId: currentArticle.id,
+        metaKey: meta.metaKey,
+        ms: targetMs,
+        index: idx,
+      };
+      setTrackPositionMs(targetMs);
+      if (isTrackModePlayingRef.current) {
+        seekSharedTtsAudioMs(targetMs);
+        syncMediaSessionPosition({
+          durationSec: track.totalDurationMs / 1000,
+          positionSec: targetMs / 1000,
+        });
+      } else if (isPlaying && !isPreparingArticleAudio) {
+        setTrackPlaybackEpoch((e) => e + 1);
+      }
+    } else {
+      pausedTrackResumeRef.current = null;
+      if (isPlaying && !isPreparingArticleAudio) {
+        setTrackPlaybackEpoch((e) => e + 1);
+      }
+    }
+
+    if (options?.startPlaying && !isPlaying) {
+      setIsPlaying(true);
+    }
+  };
+
+  const seekTrackByMs = (targetMsRaw: number) => {
+    const track = activeTrackRef.current;
+    const meta = activeTrackMetaRef.current;
+    if (!track || !meta || meta.articleId !== currentArticle.id) return;
+    const targetMs = Math.max(0, Math.min(track.totalDurationMs, targetMsRaw));
+    const targetIdx = findSentenceIndexAtTimeMs(track.sentenceTimeline, targetMs);
+
+    setLoopMode((m) => (m === 'single' ? 'off' : m));
+    setShadowingResult(null);
+    setTrackPositionMs(targetMs);
+    currentIndexRef.current = targetIdx;
+    sentenceStartTimeRef.current = Date.now();
+    setCurrentIndex(targetIdx);
+
+    pausedTrackResumeRef.current = {
+      articleId: currentArticle.id,
+      metaKey: meta.metaKey,
+      ms: targetMs,
+      index: targetIdx,
+    };
+
+    if (isTrackModePlayingRef.current) {
+      seekSharedTtsAudioMs(targetMs);
+      syncMediaSessionPosition({
+        durationSec: track.totalDurationMs / 1000,
+        positionSec: targetMs / 1000,
+      });
+    } else if (isPlaying && !isPreparingArticleAudio) {
+      setTrackPlaybackEpoch((e) => e + 1);
+    }
+  };
+
   const triggerSmartPrev = () => {
     primeActiveAudioChannels(true);
+    const curIdx = currentIndexRef.current;
     const elapsed = (Date.now() - sentenceStartTimeRef.current) / 1000;
-    stopSharedTtsAudio();
-    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
-    if (elapsed > 1.5 || currentIndex === 0) {
-      sentenceStartTimeRef.current = Date.now();
-      setReplayTick((t) => t + 1);
-      setIsPlaying(true);
+    if (elapsed > 1.5 || curIdx === 0) {
+      jumpToSentence(curIdx, { startPlaying: true, restartFromZero: curIdx === 0 });
       showToast('↺ 重聽本句');
     } else {
       setLoopMode((m) => (m === 'single' ? 'off' : m));
-      setCurrentIndex((prev) => Math.max(0, prev - 1));
-      setIsPlaying(true);
+      jumpToSentence(Math.max(0, curIdx - 1), { startPlaying: true });
       showToast('⏮ 回到上一句');
     }
   };
@@ -1965,33 +2526,25 @@ export default function App() {
 
   const triggerNextSentence = () => {
     primeActiveAudioChannels(true);
-    stopSharedTtsAudio();
-    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
+    const curIdx = currentIndexRef.current;
     setLoopMode((m) => (m === 'single' ? 'off' : m));
-    if (currentIndex < currentArticle.sentences.length - 1) {
-      setCurrentIndex((prev) => prev + 1);
-      setIsPlaying(true);
+    if (curIdx < currentArticle.sentences.length - 1) {
+      jumpToSentence(curIdx + 1, { startPlaying: true });
       showToast('⏭ 前往下一句');
-    } else if (loopMode === 'article') {
-      setCurrentIndex(0);
-      setReplayTick((t) => t + 1);
-      setIsPlaying(true);
+    } else if (loopModeRef.current === 'article') {
+      jumpToSentence(0, { startPlaying: true, restartFromZero: true });
       showToast('↺ 循環回到第 1 句');
     } else {
       showToast('已是最後一句');
     }
   };
+  triggerNextSentenceRef.current = triggerNextSentence;
 
   const restartArticlePlayback = () => {
     primeActiveAudioChannels(true);
-    stopSharedTtsAudio();
-    cancelSpeechIfBusy(typeof window !== 'undefined' ? window.speechSynthesis : null);
-    sentenceStartTimeRef.current = Date.now();
     setLoopMode((m) => (m === 'single' ? 'off' : m));
     setShadowingResult(null);
-    setCurrentIndex(0);
-    setReplayTick((t) => t + 1);
-    setIsPlaying(true);
+    jumpToSentence(0, { startPlaying: true, restartFromZero: true });
     showToast('↺ 從第 1 句從頭播放');
   };
 
@@ -2081,6 +2634,19 @@ export default function App() {
       isLookupOpenRef.current = true;
     }
     if (isPlaying) {
+      if (isTrackModePlayingRef.current && activeTrackMetaRef.current?.articleId === currentArticle.id) {
+        const ms = getSharedTtsAudioTimeMs();
+        if (ms > 0) {
+          pausedTrackResumeRef.current = {
+            articleId: currentArticle.id,
+            metaKey: activeTrackMetaRef.current.metaKey,
+            ms,
+            index: currentIndexRef.current,
+          };
+          setTrackPositionMs(ms);
+        }
+        suppressPausePositionSaveRef.current = true;
+      }
       ++playSessionRef.current;
       stopSharedTtsAudio();
       try { window.speechSynthesis.cancel(); } catch {}
@@ -3144,21 +3710,14 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       document.head.appendChild(script);
     });
 
-  const exportToPdf = async () => {
+  const exportHtmlDocumentToPdf = async (
+    bodyHtml: string,
+    safeFilename: string,
+    fallbackPrintTitle: string
+  ) => {
     if (isExportingPdf) return;
     setIsPlaying(false);
     try { window.speechSynthesis.cancel(); } catch {}
-
-    const artTopic = inferTopicFromArticle(currentArticle);
-    const safeFilename = buildPdfFilename(currentArticle.title, currentArticle.titleEn);
-    const bodyHtml = buildPdfBodyHtml({
-      article: currentArticle,
-      noteText: userNotes[currentArticle.id] || '',
-      capturedIds,
-      vocabWords: vocabList.map((v) => v.word),
-      quizAnswers: quizAnswers[currentArticle.id] || {},
-      topic: artTopic,
-    });
 
     setIsExportingPdf(true);
 
@@ -3174,57 +3733,148 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
       container.innerHTML = bodyHtml;
       measureHost.appendChild(container);
       document.body.appendChild(measureHost);
+
       const measuredHeight = Math.max(
         container.scrollHeight,
         Math.ceil(container.getBoundingClientRect().height),
         200
       );
+
+      const blockNodes = Array.from(container.children) as HTMLElement[];
+      const blockHeights = blockNodes.map((el) => {
+        const st = window.getComputedStyle(el);
+        const mt = parseFloat(st.marginTop || '0') || 0;
+        const mb = parseFloat(st.marginBottom || '0') || 0;
+        return Math.ceil(el.getBoundingClientRect().height + mt + mb);
+      });
       measureHost.remove();
-      const contentHeight = measuredHeight + 16;
-      const safeScale = Math.max(0.8, Math.min(1.5, 4000 / contentHeight));
 
-      const worker = html2pdf()
-        .set({
-          margin: [10, 10, 10, 10],
-          filename: safeFilename,
-          image: { type: 'jpeg', quality: 0.94 },
-          html2canvas: {
-            scale: safeScale,
-            useCORS: true,
-            backgroundColor: '#ffffff',
-            width: 718,
-            height: contentHeight,
-            windowWidth: 718,
-            windowHeight: contentHeight,
-            x: 0,
-            y: 0,
-            scrollX: 0,
-            scrollY: 0,
-            onclone: (clonedDoc: Document) => {
-              clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
-              const clonedAppRoot = clonedDoc.getElementById('root');
-              if (clonedAppRoot) clonedAppRoot.style.display = 'none';
-              clonedDoc.documentElement.style.cssText =
-                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
-              clonedDoc.body.style.cssText =
-                `background:#ffffff;margin:0;padding:0;width:718px;height:${contentHeight}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
-              const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
-              if (overlay) {
-                overlay.style.cssText =
-                  `position:static;left:0;top:0;opacity:1;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
-              }
-              const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
-              if (box) {
-                box.style.cssText =
-                  `position:static;left:0;top:0;width:718px;height:${contentHeight}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
-              }
-            },
+      const buildHtml2PdfOptions = (widthPx: number, heightPx: number, scaleVal: number) => ({
+        margin: [10, 10, 10, 10],
+        filename: safeFilename,
+        image: { type: 'jpeg', quality: 0.94 },
+        pagebreak: { mode: ['css', 'legacy'] },
+        html2canvas: {
+          scale: scaleVal,
+          useCORS: true,
+          backgroundColor: '#ffffff',
+          width: widthPx,
+          height: heightPx,
+          windowWidth: widthPx,
+          windowHeight: heightPx,
+          x: 0,
+          y: 0,
+          scrollX: 0,
+          scrollY: 0,
+          onclone: (clonedDoc: Document) => {
+            clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => node.remove());
+            const clonedAppRoot = clonedDoc.getElementById('root');
+            if (clonedAppRoot) clonedAppRoot.style.display = 'none';
+            clonedDoc.documentElement.style.cssText =
+              `background:#ffffff;margin:0;padding:0;width:${widthPx}px;height:${heightPx}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
+            clonedDoc.body.style.cssText =
+              `background:#ffffff;margin:0;padding:0;width:${widthPx}px;height:${heightPx}px;overflow:visible;-webkit-text-size-adjust:100%;text-size-adjust:100%;`;
+            const overlay = clonedDoc.querySelector('.html2pdf__overlay') as HTMLElement | null;
+            if (overlay) {
+              overlay.style.cssText =
+                `position:static;left:0;top:0;opacity:1;width:${widthPx}px;height:${heightPx}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
+            }
+            const box = clonedDoc.querySelector('.html2pdf__container') as HTMLElement | null;
+            if (box) {
+              box.style.cssText =
+                `position:static;left:0;top:0;width:${widthPx}px;height:${heightPx}px;overflow:visible;margin:0;padding:0;background:#ffffff;`;
+            }
           },
-          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        })
-        .from(container);
+        },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      });
 
-      const pdfBlob: Blob = await worker.outputPdf('blob');
+      let pdfBlob: Blob;
+      const contentHeight = measuredHeight + 16;
+
+      if (contentHeight <= 3200 || blockNodes.length <= 1) {
+        const safeScale = Math.max(0.75, Math.min(1.5, 3800 / contentHeight));
+        const worker = html2pdf()
+          .set(buildHtml2PdfOptions(718, contentHeight, safeScale))
+          .from(container);
+        pdfBlob = await worker.outputPdf('blob');
+      } else {
+        // 長文分塊渲染，避免 iOS Safari 單張 canvas 超過 4096px 產生整頁空白
+        const chunkGroups: { html: string; heightPx: number }[] = [];
+        let curHtmlParts: string[] = [];
+        let curHeight = 48;
+        const maxChunkPx = 2300;
+
+        for (let i = 0; i < blockNodes.length; i += 1) {
+          const h = Math.max(24, blockHeights[i] || 60);
+          if (curHtmlParts.length > 0 && curHeight + h > maxChunkPx) {
+            chunkGroups.push({ html: curHtmlParts.join(''), heightPx: curHeight + 24 });
+            curHtmlParts = [];
+            curHeight = 48;
+          }
+          curHtmlParts.push(blockNodes[i].outerHTML);
+          curHeight += h;
+        }
+        if (curHtmlParts.length > 0) {
+          chunkGroups.push({ html: curHtmlParts.join(''), heightPx: curHeight + 24 });
+        }
+
+        const makeChunkNode = (html: string) => {
+          const el = document.createElement('div');
+          el.style.cssText =
+            'width:718px;background:#ffffff;color:#18181b;padding:16px 24px;box-sizing:border-box;font-family:"Noto Sans TC","Microsoft JhengHei",-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;-webkit-text-size-adjust:100%;text-size-adjust:100%;';
+          el.innerHTML = html;
+          return el;
+        };
+
+        const firstChunk = chunkGroups[0];
+        const baseDoc = await html2pdf()
+          .set(buildHtml2PdfOptions(718, firstChunk.heightPx, 1.25))
+          .from(makeChunkNode(firstChunk.html))
+          .toPdf()
+          .get('pdf');
+
+        const marginMm = 10;
+        const pageW = baseDoc.internal.pageSize.getWidth() - marginMm * 2;
+        const pageH = baseDoc.internal.pageSize.getHeight() - marginMm * 2;
+
+        for (let cIdx = 1; cIdx < chunkGroups.length; cIdx += 1) {
+          const chunk = chunkGroups[cIdx];
+          const canvas: HTMLCanvasElement = await html2pdf()
+            .set(buildHtml2PdfOptions(718, chunk.heightPx, 1.25))
+            .from(makeChunkNode(chunk.html))
+            .toCanvas()
+            .get('canvas');
+
+          const pagePxH = Math.max(100, Math.floor((canvas.width * pageH) / pageW));
+          let yOffset = 0;
+          while (yOffset < canvas.height) {
+            const sliceH = Math.min(pagePxH, canvas.height - yOffset);
+            const pageCanvas = document.createElement('canvas');
+            pageCanvas.width = canvas.width;
+            pageCanvas.height = sliceH;
+            const ctx = pageCanvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+              ctx.drawImage(canvas, 0, yOffset, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+            }
+            const sliceMmH = (sliceH * pageW) / canvas.width;
+            baseDoc.addPage();
+            baseDoc.addImage(
+              pageCanvas.toDataURL('image/jpeg', 0.94),
+              'JPEG',
+              marginMm,
+              marginMm,
+              pageW,
+              sliceMmH
+            );
+            yOffset += sliceH;
+          }
+        }
+        pdfBlob = baseDoc.output('blob');
+      }
+
       if (!pdfBlob || pdfBlob.size === 0) {
         throw new Error('Generated empty PDF blob');
       }
@@ -3266,7 +3916,7 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(currentArticle.title || 'Freedom English 雙語精讀講義')}</title>
+  <title>${escapeHtml(fallbackPrintTitle)}</title>
   <style>
     @page { size: A4; margin: 16mm 15mm; }
     body { font-family: "Noto Sans TC", "Microsoft JhengHei", -apple-system, sans-serif; color: #18181b; margin: 0; padding: 0; background: #ffffff; }
@@ -3285,6 +3935,44 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
     } finally {
       setIsExportingPdf(false);
     }
+  };
+
+  const exportToPdf = async () => {
+    const artTopic = inferTopicFromArticle(currentArticle);
+    const safeFilename = buildPdfFilename(currentArticle.title, currentArticle.titleEn);
+    const bodyHtml = buildPdfBodyHtml({
+      article: currentArticle,
+      noteText: userNotes[currentArticle.id] || '',
+      capturedIds,
+      vocabWords: vocabList.map((v) => v.word),
+      quizAnswers: quizAnswers[currentArticle.id] || {},
+      topic: artTopic,
+    });
+    await exportHtmlDocumentToPdf(
+      bodyHtml,
+      safeFilename,
+      currentArticle.title || 'Freedom English 雙語精讀講義'
+    );
+  };
+
+  const exportFullTextToPdf = async () => {
+    const artTopic = inferTopicFromArticle(currentArticle);
+    const mode = resolveFullTextPdfMode(subtitleMode);
+    const safeFilename = buildFullTextPdfFilename(
+      currentArticle.title,
+      currentArticle.titleEn,
+      mode
+    );
+    const bodyHtml = buildFullTextPdfBodyHtml({
+      article: currentArticle,
+      topic: artTopic,
+      mode,
+    });
+    await exportHtmlDocumentToPdf(
+      bodyHtml,
+      safeFilename,
+      currentArticle.titleEn || currentArticle.title || 'Freedom English 全文'
+    );
   };
 
   const generateComprehensionQuiz = async (article: Article) => {
@@ -3460,13 +4148,11 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                 ref={isActive ? activeSentenceRef : null}
                 onClick={() => {
                   primeActiveAudioChannels(true);
-                  if (idx === currentIndex && isPlaying) {
-                    setReplayTick((t) => t + 1);
-                  } else {
-                    setCurrentIndex(idx);
-                  }
                   setShadowingResult(null);
-                  setIsPlaying(true);
+                  jumpToSentence(idx, {
+                    startPlaying: true,
+                    restartFromZero: idx === 0 && !isTrackModePlayingRef.current,
+                  });
                 }}
                 className={`transition-all duration-300 cursor-pointer rounded-2xl p-4 -mx-3.5 ${
                   isActive
@@ -5024,6 +5710,24 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                         </button>
                         <button
                           type="button"
+                          disabled={isExportingPdf}
+                          onClick={() => {
+                            setShowPlayerMoreMenu(false);
+                            void exportFullTextToPdf();
+                          }}
+                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-zinc-800 text-zinc-200 flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                        >
+                          <FileText className="w-4 h-4 text-amber-300 shrink-0" />
+                          <span>
+                            {isExportingPdf
+                              ? '生成全文 PDF 中...'
+                              : resolveFullTextPdfMode(subtitleMode) === 'en'
+                              ? '輸出全文 PDF（純英字幕）'
+                              : '輸出全文 PDF（中英對照）'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             setShowPlayerMoreMenu(false);
                             const resetSentences = currentArticle.sentences.map((s) => ({
@@ -5251,11 +5955,48 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                     </>
                   )}
 
-                  {/* 全篇互動進度條：拖曳或點擊快速跳句 */}
+                  {/* 全篇互動進度條：載入音軌後顯示真實 mm:ss / mm:ss 時間軸並支援即時拖曳跳播 */}
                   {(() => {
                     const totalSentences = Math.max(1, currentArticle.sentences.length);
                     const clampedIdx = Math.min(Math.max(0, currentIndex), totalSentences - 1);
+                    const hasTimeline =
+                      Boolean(activeTrackInfo) &&
+                      activeTrackMetaRef.current?.articleId === currentArticle.id &&
+                      (activeTrackInfo?.totalDurationMs ?? 0) > 0;
                     const pct = computeArticleProgressPercent(clampedIdx, totalSentences);
+
+                    if (hasTimeline && activeTrackInfo) {
+                      const totalMs = Math.max(1000, activeTrackInfo.totalDurationMs);
+                      const curMs = Math.min(totalMs, Math.max(0, trackPositionMs));
+                      return (
+                        <div className="space-y-1 px-0.5">
+                          <div className="flex items-center justify-between text-xs text-zinc-400">
+                            <span>
+                              第 {clampedIdx + 1} / {totalSentences} 句
+                            </span>
+                            <span className="font-medium text-amber-300/90 tabular-nums">
+                              {formatTrackTimeMmSs(curMs)} / {formatTrackTimeMmSs(totalMs)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="音檔時間軸進度"
+                            min={0}
+                            max={totalMs}
+                            step={250}
+                            value={curMs}
+                            onChange={(e) => {
+                              const targetMs = Number(e.target.value);
+                              if (!Number.isFinite(targetMs)) return;
+                              primeActiveAudioChannels(isPlaying);
+                              seekTrackByMs(targetMs);
+                            }}
+                            className="w-full h-1.5 accent-amber-300 cursor-pointer"
+                          />
+                        </div>
+                      );
+                    }
+
                     return (
                       <div className="space-y-1 px-0.5">
                         <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -5277,7 +6018,9 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                             primeActiveAudioChannels(isPlaying);
                             setLoopMode((m) => (m === 'single' ? 'off' : m));
                             setShadowingResult(null);
-                            setCurrentIndex(Math.min(Math.max(0, targetIdx), totalSentences - 1));
+                            jumpToSentence(Math.min(Math.max(0, targetIdx), totalSentences - 1), {
+                              startPlaying: isPlaying,
+                            });
                           }}
                           className="w-full h-1.5 accent-amber-300 cursor-pointer"
                         />
@@ -5352,8 +6095,22 @@ ${hasValidZh ? `中文語境譯文：${sentenceZh}` : ''}
                       }}
                       className="flex-[1.35] sm:flex-[1.5] min-h-[50px] py-2.5 px-3 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-[15px] sm:text-base font-bold flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition cursor-pointer whitespace-nowrap"
                     >
-                      {isPlaying ? <Pause className="w-5 h-5 fill-current shrink-0" /> : <Play className="w-5 h-5 fill-current shrink-0" />}
-                      <span>{isPlaying ? '暫停' : '播放'}</span>
+                      {isPlaying && isPreparingArticleAudio ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                          <span>準備語音...</span>
+                        </>
+                      ) : isPlaying ? (
+                        <>
+                          <Pause className="w-5 h-5 fill-current shrink-0" />
+                          <span>暫停</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-5 h-5 fill-current shrink-0" />
+                          <span>播放</span>
+                        </>
+                      )}
                     </button>
 
                     <button
