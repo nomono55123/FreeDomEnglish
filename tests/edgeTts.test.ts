@@ -148,7 +148,7 @@ test('buildEdgeEndpointConfigs & orderEdgeEndpointsForLang optimize zh-TW routin
   const enOrder = orderEdgeEndpointsForLang(configs, 'en-GB');
   assert.deepEqual(
     enOrder.map((c) => c.id),
-    ['primary_readaloud', 'secondary_msedgeservices']
+    ['secondary_msedgeservices', 'primary_readaloud']
   );
 });
 

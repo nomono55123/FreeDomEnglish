@@ -572,14 +572,11 @@ export function buildMultiTtsCacheInput(
 
 export function orderEdgeEndpointsForLang(
   endpoints: readonly EdgeEndpointConfig[],
-  xmlLang: string
+  _xmlLang?: string
 ): EdgeEndpointConfig[] {
-  if (xmlLang.toLowerCase().startsWith('zh')) {
-    const secondary = endpoints.filter((e) => e.id === 'secondary_msedgeservices');
-    const rest = endpoints.filter((e) => e.id !== 'secondary_msedgeservices');
-    return [...secondary, ...rest];
-  }
-  return [...endpoints];
+  const secondary = endpoints.filter((e) => e.id === 'secondary_msedgeservices');
+  const rest = endpoints.filter((e) => e.id !== 'secondary_msedgeservices');
+  return [...secondary, ...rest];
 }
 
 export const EDGE_BATCH_MAX_ITEMS = 80;
